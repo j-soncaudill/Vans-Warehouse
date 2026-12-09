@@ -251,7 +251,7 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
     if (!stickerBlob && item && typeof (item as { barcodePng?: unknown }).barcodePng === "string") {
       stickerBlob = dataUrlToBlob((item as { barcodePng: string }).barcodePng);
     }
-    if (!stickerBlob) stickerBlob = await renderSticker({ code, jobName: row.job_name, receivedAt: row.received_at, legacy: row.legacy, arrivalUnknown: row.arrival_unknown }).catch(() => null);
+    if (!stickerBlob) stickerBlob = await renderSticker({ code, jobName: row.job_name, poNumber: row.po_number, pm: row.pm, receivedAt: row.received_at, legacy: row.legacy, arrivalUnknown: row.arrival_unknown }).catch(() => null);
     if (stickerBlob) {
       const path = stickerPath(code);
       const up = await sb()

@@ -1,5 +1,7 @@
 import QRCode from "qrcode";
 import { BARCODES_BUCKET, sb } from "@/lib/supabase";
+import vansText from "@/assets/vans-text-white.png";
+import { flames } from "@/lib/badgeArt";
 import { monthYear } from "@/lib/time";
 
 const PAPER = "#ffffff";
@@ -10,62 +12,150 @@ export function stickerPath(code: string) {
 }
 
 /**
- * 4×3 label (800×600). Job name across the top, a large QR code on the left
- * (about 74% of the height, so a phone reads it from arm's length), and the
- * code, received date and shop name on the right. No 1D barcode.
+ * 4×3 label (800×600), black and white for the label printer, all in the
+ * app's Geist Mono. A black rail down the left carries the VANS lettering and
+ * the received date. On the right: the job name across the top, a large QR
+ * code (about 1¾ in, so a phone reads it from arm's length) with the box code
+ * under it, then PO and PM when the box has them, and the Vans flame filling
+ * the space below. No 1D barcode.
  */
-export type StickerInfo = { code: string; jobName: string; receivedAt?: string | null; legacy?: boolean; arrivalUnknown?: boolean };
+export type StickerInfo = {
+  code: string;
+  jobName: string;
+  poNumber?: string | null;
+  pm?: string | null;
+  receivedAt?: string | null;
+  legacy?: boolean;
+  arrivalUnknown?: boolean;
+};
 
-const SANS = "'Geist Sans', -apple-system, 'Segoe UI', Arial, sans-serif";
 const MONO = "'Geist Mono', ui-monospace, Menlo, Consolas, monospace";
 
-export async function renderSticker({ code, jobName, receivedAt, legacy, arrivalUnknown }: StickerInfo): Promise<Blob> {
-  await document.fonts?.ready.catch(() => undefined);
-  const W = 800;
-  const H = 600;
-  const PAD = 36;
-  const c = document.createElement("canvas");
-  c.width = W;
-  c.height = H;
-  const ctx = c.getContext("2d");
-  if (!ctx) throw new Error("Could not draw the sticker.");
-  ctx.fillStyle = PAPER;
-  ctx.fillRect(0, 0, W, H);
-
-  ctx.fillStyle = INK;
-  ctx.textAlign = "left";
-  ctx.textBaseline = "alphabetic";
-  ctx.font = `700 46px ${SANS}`;
-  ctx.fillText(jobName.slice(0, 48), PAD, 76, W - PAD * 2);
-  ctx.fillRect(PAD, 96, W - PAD * 2, 4);
-
-  // High error correction so a scuffed or creased label still scans.
-  const QR = 444;
-  const qr = document.createElement("canvas");
-  await QRCode.toCanvas(qr, code, {
-    width: QR,
-    margin: 2,
-    color: { dark: INK, light: PAPER },
-    errorCorrectionLevel: "Q",
+let lettering: Promise<HTMLImageElement> | null = null;
+function loadLettering() {
+  lettering ??= new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Could not load the VANS lettering."));
+    img.src = vansText;
   });
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(qr, PAD - 12, 120, QR, QR);
+  return lettering;
+}
 
-  const colX = PAD + QR + 8;
-  const colW = W - PAD - colX;
-  ctx.font = `700 40px ${MONO}`;
-  ctx.fillText(code, colX, 190, colW);
-
-  ctx.font = `500 22px ${SANS}`;
-  // Legacy boxes were here before Floorcast; their date is only a guess.
-  ctx.fillText(legacy ? "Legacy · arrived" : "Received", colX, 262, colW);
-  ctx.font = `700 28px ${SANS}`;
+/** The received date as the rail shows it: "rcvd 12/9/26", or the legacy guess. */
+function railDate({ receivedAt, legacy, arrivalUnknown }: StickerInfo): string {
   const day = receivedAt ? new Date(receivedAt) : new Date();
-  ctx.fillText(legacy ? (arrivalUnknown ? "date unknown" : `~${monthYear(day.toISOString())}`) : day.toLocaleDateString(), colX, 298, colW);
+  if (legacy) return arrivalUnknown ? "legacy · date unknown" : `legacy · ~${monthYear(day.toISOString()).toLowerCase()}`;
+  return `rcvd ${day.toLocaleDateString("en-US", { month: "numeric", day: "numeric", year: "2-digit" })}`;
+}
 
-  ctx.textAlign = "right";
-  ctx.font = `700 22px ${SANS}`;
-  ctx.fillText("VANS FLOORCAST", W - PAD, H - 40);
+/** Text that fits the width: shrinks to `min`, then ends in an ellipsis. */
+function fitText(g: CanvasRenderingContext2D, text: string, weight: number, max: number, min: number, width: number): string {
+  let size = max;
+  for (; size > min; size -= 1) {
+    g.font = `${weight} ${size}px ${MONO}`;
+    if (g.measureText(text).width <= width) return text;
+  }
+  g.font = `${weight} ${min}px ${MONO}`;
+  let t = text;
+  while (t.length > 1 && g.measureText(`${t}…`).width > width) t = t.slice(0, -1);
+  return t === text ? t : `${t.trimEnd()}…`;
+}
+
+export async function renderSticker(info: StickerInfo): Promise<Blob> {
+  const { code, jobName } = info;
+  // Laid out on a 600×450 grid (150 px per inch), drawn at 800×600.
+  const W = 600;
+  const H = 450;
+  const K = 800 / W;
+  const fonts = document.fonts;
+  await Promise.all([fonts?.load(`700 32px ${MONO}`), fonts?.load(`500 14px ${MONO}`)].map((p) => p?.catch(() => undefined)));
+  const img = await loadLettering().catch(() => null);
+
+  const c = document.createElement("canvas");
+  c.width = W * K;
+  c.height = H * K;
+  const g = c.getContext("2d");
+  if (!g) throw new Error("Could not draw the sticker.");
+  g.scale(K, K);
+  g.fillStyle = PAPER;
+  g.fillRect(0, 0, W, H);
+
+  // ---------------------------------------------------------------- the rail
+  const RAIL = 86;
+  g.fillStyle = INK;
+  g.fillRect(0, 0, RAIL, H);
+  g.save();
+  g.translate(RAIL / 2, 22 + 80);
+  g.rotate(-Math.PI / 2);
+  if (img) g.drawImage(img, -80, -21, 160, 42);
+  else {
+    g.fillStyle = PAPER;
+    g.font = `700 40px ${MONO}`;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText("VANS", 0, 0);
+  }
+  g.restore();
+  g.save();
+  g.translate(RAIL / 2, H - 22);
+  g.rotate(-Math.PI / 2);
+  g.fillStyle = PAPER;
+  g.textAlign = "left";
+  g.textBaseline = "middle";
+  g.fillText(fitText(g, railDate(info), 500, 13, 10, H - 22 - 22 - 160 - 24), 0, 1);
+  g.restore();
+
+  // ---------------------------------------------------------------- job name
+  const LEFT = RAIL + 24;
+  const RIGHT = W - 24;
+  g.fillStyle = INK;
+  g.textAlign = "left";
+  g.textBaseline = "alphabetic";
+  const job = fitText(g, jobName.trim() || "-", 700, 32, 22, RIGHT - LEFT);
+  g.fillText(job, LEFT, 51);
+
+  // ---------------------------------------------------------------- QR + code
+  // High error correction so a scuffed or creased label still scans.
+  const QR = 262;
+  const qx = LEFT - 10;
+  const qy = 71;
+  const qr = document.createElement("canvas");
+  await QRCode.toCanvas(qr, code, { width: Math.round(QR * K), margin: 2, color: { dark: INK, light: PAPER }, errorCorrectionLevel: "Q" });
+  g.imageSmoothingEnabled = false;
+  g.drawImage(qr, qx, qy, QR, QR);
+  g.imageSmoothingEnabled = true;
+  g.textAlign = "center";
+  g.fillText(fitText(g, code, 700, 22, 16, QR), qx + QR / 2, qy + QR + 22);
+
+  // ---------------------------------------------------------------- PO, PM, flame
+  const colX = qx + QR + 18;
+  const colW = RIGHT - colX;
+  let y = qy + 10;
+  g.textAlign = "left";
+  for (const [label, value] of [
+    ["po", info.poNumber],
+    ["pm", info.pm],
+  ] as const) {
+    const v = value?.trim();
+    if (!v) continue;
+    g.font = `500 14px ${MONO}`;
+    g.fillText(label, colX, y + 13);
+    g.fillText(fitText(g, v, 700, 28, 16, colW), colX, y + 13 + 2 + 28);
+    y += 53 + 18;
+  }
+  // The flame sits centred in whatever room is left below.
+  const bottom = H - 20;
+  const room = bottom - y;
+  const fh = Math.min(168, room - 8);
+  if (fh > 40) {
+    // flames() draws the 176×290 mark with its top left at (x, y).
+    const fw = (176 / 290) * fh;
+    flames(g, colX + (colW - fw) / 2, y + (room - fh) / 2, fh, (path) => {
+      g.fillStyle = INK;
+      g.fill(path);
+    });
+  }
 
   return new Promise((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not save the sticker."))), "image/png"),

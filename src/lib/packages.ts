@@ -285,8 +285,9 @@ export async function editPackage(code: string, values: FormValues): Promise<Pkg
   const before = await getPackage(code);
   const pkg = await update(code, formToRow(values), "on_floor");
   if (!pkg) throw new Error("It was checked out or removed. Reload and try again.");
-  // The sticker shows the job and received date, so redraw it when either changes.
-  if (before && (before.jobName !== pkg.jobName || before.legacy !== pkg.legacy || before.receivedAt !== pkg.receivedAt || before.arrivalUnknown !== pkg.arrivalUnknown)) {
+  // The sticker shows the job, PO, PM and received date, so redraw it when any of them changes.
+  const shown = (p: Pkg) => [p.jobName, p.poNumber, p.pm, p.legacy, p.receivedAt, p.arrivalUnknown].join("|");
+  if (before && shown(before) !== shown(pkg)) {
     await uploadSticker(pkg);
   }
   return pkg;

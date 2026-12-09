@@ -24,7 +24,7 @@ export function StickerPreview({ info, print }: { info: StickerInfo; print?: boo
       alive = false;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [info.code, info.jobName, info.receivedAt]);
+  }, [info.code, info.jobName, info.poNumber, info.pm, info.receivedAt, info.legacy, info.arrivalUnknown]);
   return (
     <div className={cx("relative overflow-hidden rounded-[12px] border border-line", print ? "bg-panel" : "bg-white")}>
       {url ? (
