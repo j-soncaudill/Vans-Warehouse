@@ -1,6 +1,6 @@
 // Packs dist/ into dist.zip (files at the top level, ready for a Cloudflare
 // Pages direct upload) after a few safety checks.
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import JSZip from "jszip";
@@ -10,6 +10,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
 const REQUIRED = ["index.html", "app.js", "app.css", "_redirects", "_headers"];
 const files = readdirSync(dist);
+// A failed check must never leave an older (maybe broken) dist.zip behind to upload by mistake.
+rmSync(path.join(root, "dist.zip"), { force: true });
 
 const fail = (msg) => {
   console.error(`\n✗ ${msg}\n`);
@@ -37,6 +39,12 @@ if (/sb_secret_[A-Za-z0-9_-]{16,}/.test(all)) fail("Bundle contains a Supabase s
 // The PIN ships as a hash only.
 const env = loadEnv("production", root, "");
 const pin = (env.VITE_SHOP_PIN ?? "").trim();
+
+// A build without these opens to "Not connected" (or with no shop PIN) on every phone.
+const url = (env.VITE_SUPABASE_URL ?? "").trim();
+if (!url || !(env.VITE_SUPABASE_ANON_KEY ?? "").trim()) fail("VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY is empty. Put them in .env and build again.");
+if (!pin) fail("VITE_SHOP_PIN is empty. Put it in .env and build again.");
+if (!js.includes(url.replace(/\/+$/, ""))) fail("The Supabase URL in .env is not in the bundle. Build again with `npm run build:pages`.");
 if (pin && pin.length >= 4 && all.includes(pin)) fail("The plain shop PIN ended up in the bundle.");
 if (/skid\s*mark/i.test(all) || /["'`]SM-/.test(all)) fail("Old brand text found in the bundle.");
 if (!/\/app\.js/.test(html)) fail("index.html does not load /app.js.");
