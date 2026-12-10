@@ -187,6 +187,8 @@ input[type="search"]::-webkit-search-cancel-button {
   html,
   body {
     background: #fff !important;
+    margin: 0 !important;
+    padding: 0 !important;
   }
   body > *:not(#print-sticker) {
     display: none !important;

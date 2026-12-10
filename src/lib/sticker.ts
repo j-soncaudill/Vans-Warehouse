@@ -194,9 +194,30 @@ export async function saveSticker(info: StickerInfo): Promise<"shared" | "downlo
   return "downloaded";
 }
 
-/** Prints only the sticker, sized to a 4×3 in label. */
+/**
+ * Prints only the sticker. The shop's Brother TD-4550 feeds 76 × 101 mm labels
+ * upright, so the 4×3 design is turned a quarter turn and the page is set to
+ * exactly that size: sent sideways, iOS shrank it to fit and left a white border.
+ */
+export const LABEL_PAGE = { w: "76mm", h: "101mm" };
+
 export async function printSticker(info: StickerInfo): Promise<void> {
-  await printLabel(await renderSticker(info), info.code);
+  await printLabel(await uprightLabel(await renderSticker(info)), info.code, LABEL_PAGE);
+}
+
+/** The landscape label turned 90° clockwise (the rail ends up along the top). */
+async function uprightLabel(blob: Blob): Promise<Blob> {
+  const bmp = await createImageBitmap(blob);
+  const c = document.createElement("canvas");
+  c.width = bmp.height;
+  c.height = bmp.width;
+  const g = c.getContext("2d");
+  if (!g) throw new Error("Could not turn the sticker.");
+  g.translate(c.width, 0);
+  g.rotate(Math.PI / 2);
+  g.drawImage(bmp, 0, 0);
+  bmp.close();
+  return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not save the sticker."))), "image/png"));
 }
 
 /** Prints one label image and nothing else on the page: 4×3 in unless a size is given. */
@@ -205,7 +226,7 @@ export async function printLabel(blob: Blob, alt: string, size?: { w: string; h:
   // Another size than the 4×3 default in styles.css (e.g. 2½×3¾ in badges).
   const sizing = size ? document.createElement("style") : null;
   if (sizing && size) {
-    sizing.textContent = `@media print { @page { size: ${size.w} ${size.h}; margin: 0; } #print-sticker img { width: ${size.w}; height: ${size.h}; } }`;
+    sizing.textContent = `@media print { @page { size: ${size.w} ${size.h}; margin: 0; } #print-sticker img { width: ${size.w}; height: ${size.h}; object-fit: fill; } }`;
     document.head.appendChild(sizing);
   }
   const host = document.createElement("div");
