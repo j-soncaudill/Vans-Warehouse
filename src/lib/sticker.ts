@@ -103,7 +103,8 @@ export async function renderSticker(info: StickerInfo): Promise<Blob> {
   g.fillStyle = PAPER;
   g.textAlign = "left";
   g.textBaseline = "middle";
-  g.fillText(fitText(g, railDate(info), 500, 13, 10, H - 22 - 22 - 160 - 24), 0, 1);
+  // Bold and large: thin white strokes on black fill in on a thermal printer.
+  g.fillText(fitText(g, railDate(info), 700, 22, 15, H - 22 - 22 - 160 - 20), 0, 1);
   g.restore();
 
   // ---------------------------------------------------------------- job name
