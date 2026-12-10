@@ -12,7 +12,7 @@ export function stickerPath(code: string) {
 }
 
 /**
- * 4×3 label (800×600), black and white for the label printer, all in the
+ * 4×3 label (1200×900, 300 dpi like the shop's label printer), black and white for the label printer, all in the
  * app's Geist Mono. A black rail down the left carries the VANS lettering and
  * the received date. On the right: the job name across the top, a large QR
  * code (about 1¾ in, so a phone reads it from arm's length) with the box code
@@ -64,10 +64,10 @@ function fitText(g: CanvasRenderingContext2D, text: string, weight: number, max:
 
 export async function renderSticker(info: StickerInfo): Promise<Blob> {
   const { code, jobName } = info;
-  // Laid out on a 600×450 grid (150 px per inch), drawn at 800×600.
+  // Laid out on a 600×450 grid (150 px per inch), drawn at 1200×900 (300 dpi).
   const W = 600;
   const H = 450;
-  const K = 800 / W;
+  const K = 1200 / W;
   const fonts = document.fonts;
   await Promise.all([fonts?.load(`700 32px ${MONO}`), fonts?.load(`500 14px ${MONO}`)].map((p) => p?.catch(() => undefined)));
   const img = await loadLettering().catch(() => null);
@@ -177,10 +177,18 @@ export async function uploadSticker(info: StickerInfo): Promise<string | null> {
   }
 }
 
-/** Share sheet on phones (Save Image / Print), download elsewhere. */
+/**
+ * The shop's Brother TD-4550 feeds 76 × 101 mm labels upright. Anything that
+ * goes to the printer is the label turned a quarter turn (rail along the top),
+ * so it has the label's own shape: sent sideways, iOS shrank it to the label's
+ * width and left wide white bands above and below.
+ */
+export const LABEL_PAGE = { w: "76mm", h: "101mm" };
+
+/** Share sheet on phones (Print / Save Image), download elsewhere. The image is upright, ready to print. */
 export async function saveSticker(info: StickerInfo): Promise<"shared" | "downloaded" | "cancelled"> {
   const { code, jobName } = info;
-  const blob = await renderSticker(info);
+  const blob = await uprightLabel(await renderSticker(info));
   const file = new File([blob], `${code}.png`, { type: "image/png" });
   if (navigator.canShare?.({ files: [file] })) {
     try {
@@ -195,14 +203,22 @@ export async function saveSticker(info: StickerInfo): Promise<"shared" | "downlo
 }
 
 /**
- * Prints only the sticker. The shop's Brother TD-4550 feeds 76 × 101 mm labels
- * upright, so the 4×3 design is turned a quarter turn and the page is set to
- * exactly that size: sent sideways, iOS shrank it to fit and left a white border.
+ * Phones: the same share sheet as Save (its Print prints just the label).
+ * Printing the web page itself on iPhone gave several blank pages.
+ * Computers: the browser's print, one 76 × 101 mm page.
  */
-export const LABEL_PAGE = { w: "76mm", h: "101mm" };
-
 export async function printSticker(info: StickerInfo): Promise<void> {
-  await printLabel(await uprightLabel(await renderSticker(info)), info.code, LABEL_PAGE);
+  const blob = await uprightLabel(await renderSticker(info));
+  const file = new File([blob], `${info.code}.png`, { type: "image/png" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: `${info.jobName} ${info.code}` });
+      return;
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+    }
+  }
+  await printLabel(blob, info.code, LABEL_PAGE);
 }
 
 /** The landscape label turned 90° clockwise (the rail ends up along the top). */
