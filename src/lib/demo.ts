@@ -85,7 +85,7 @@ function makeOther(table: string, item: Record<string, unknown>): Row {
   if (table === "package_moves") return { id: nextId++, from_location: null, moved_by: null, moved_at: now, ...item } as unknown as Row;
   if (table === "employees") return { id: nextId++, role: "crew", created_at: now, ...item } as unknown as Row;
   if (table === "dock_receipts")
-    return { id: nextId++, note: null, status: "waiting", package_code: null, closed_at: null, created_at: now, ...item } as unknown as Row;
+    return { id: nextId++, note: null, reason: null, slip_photo_path: null, slip_thumb_path: null, status: "waiting", package_code: null, closed_at: null, created_at: now, ...item } as unknown as Row;
   return {
     id: nextId++, status: "open", returned_by: null, vendor: null, job_name: null, notes: null, photo_path: null, thumb_path: null,
     created_at: now, updated_at: now, closed_at: null, closed_by: null, close_note: null,

@@ -62,9 +62,14 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
         setFromDock(r);
         const extra = dockNoteForBox(r);
         setValues((v) =>
-          v.notes.includes("Dock receipt")
+          v.notes.includes(extra)
             ? v
-            : { ...v, receivedBy: v.receivedBy || r.loggedBy, packingSlip: "yes", notes: [v.notes.trim(), extra].filter(Boolean).join("\n") },
+            : {
+                ...v,
+                receivedBy: v.receivedBy || r.loggedBy,
+                ...(r.slipPhotoPath ? { packingSlip: "yes" as const } : {}),
+                notes: [v.notes.trim(), extra].filter(Boolean).join("\n"),
+              },
         );
         const { box, slip } = await dockPhotos(r);
         if (!alive) return;
@@ -76,7 +81,7 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
           setSlip(slip);
           void savePhotoDraft(slip, "slip");
         }
-        if (!box || !slip) toast("Couldn't load the dock photos. Take them again if you need them.", "error");
+        if (!box || (r.slipPhotoPath && !slip)) toast("Couldn't load the dock photos. Take them again if you need them.", "error");
       } catch (err) {
         if (alive) toast(errorText(err, "Could not load the dock receipt."), "error");
       }

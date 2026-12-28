@@ -12,6 +12,7 @@ import { Gate } from "@/components/Gate";
 import { Shell } from "@/components/Shell";
 import { Toaster } from "@/components/ui";
 import { DetailPage } from "@/routes/Detail";
+import { ExceptionLogPage } from "@/routes/ExceptionLog";
 import { FloorPage, OutPage } from "@/routes/Lists";
 import { MorePage } from "@/routes/More";
 import { ReceivePage } from "@/routes/Receive";
@@ -140,8 +141,20 @@ declare module "@tanstack/react-router" {
   }
 }
 
+// The exception log (/log) is what the QR poster by the scanner opens: its own
+// page, outside the PIN gate and the app, for anyone who can't scan something.
+const path = IS_DEMO ? location.hash.replace(/^#/, "") : location.pathname;
+const exceptionLog = /^\/log\/?$/.test(path);
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <RouterProvider router={router} />
+    {exceptionLog ? (
+      <>
+        <ExceptionLogPage />
+        <Toaster />
+      </>
+    ) : (
+      <RouterProvider router={router} />
+    )}
   </StrictMode>,
 );

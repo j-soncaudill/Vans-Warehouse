@@ -6,7 +6,7 @@ import { PhotoField } from "@/components/PhotoField";
 import { NamePicker } from "@/components/VendorPicker";
 import { DrawCheck } from "@/components/motion";
 import { Button, Confirm, Field, btn, errorText, toast, useOnline } from "@/components/ui";
-import { DOCK_NOTE_MAX, closeDockReceipt, listWaitingDock, logDockReceipt, type DockReceipt } from "@/lib/dock";
+import { DOCK_NOTE_MAX, closeDockReceipt, listWaitingDock, logDockReceipt, reasonLabel, type DockReceipt } from "@/lib/dock";
 import { notifyChanged, useLiveQuery } from "@/lib/live";
 import { photoUrl, type CapturedPhoto } from "@/lib/photo";
 import { useIsAdmin } from "@/lib/role";
@@ -127,10 +127,9 @@ function DockCard({ r }: { r: DockReceipt }) {
   const [view, setView] = useState<{ src: string; alt: string } | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
-  const thumbs: Array<[string, string, string]> = [
-    [r.thumbPath, r.photoPath, "Package"],
-    [r.slipThumbPath, r.slipPhotoPath, "Packing slip"],
-  ];
+  const thumbs: Array<[string, string, string]> = [[r.thumbPath, r.photoPath, "Package"]];
+  if (r.slipThumbPath && r.slipPhotoPath) thumbs.push([r.slipThumbPath, r.slipPhotoPath, "Packing slip"]);
+  const reason = reasonLabel(r.reason);
   async function close() {
     setBusy(true);
     try {
@@ -167,7 +166,10 @@ function DockCard({ r }: { r: DockReceipt }) {
         })}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="text-[15px] font-semibold text-ink">{r.loggedBy}</span>
-          <span className="text-[13px] text-dim">{ago(r.createdAt)}</span>
+          <span className="text-[13px] text-dim">
+            {reason ? <span className="text-cyan">{reason.toLowerCase()} · </span> : null}
+            {ago(r.createdAt)}
+          </span>
           {r.note ? <p className="m-0 line-clamp-3 text-[13px] leading-snug text-ink">“{r.note}”</p> : null}
         </div>
       </div>
