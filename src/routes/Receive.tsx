@@ -7,7 +7,7 @@ import { Decode, DrawCheck } from "@/components/motion";
 import { StickerButtons, StickerPreview } from "@/components/Sticker";
 import { Button, btn, cx, errorText, toast } from "@/components/ui";
 import { normalizeCode } from "@/lib/codes";
-import { DockLogForm } from "@/routes/Dock";
+import { ExceptionLogForm } from "@/routes/ExceptionLog";
 import { dockNoteForBox, dockPhotos, getDockReceipt, markDockReceived, type DockReceipt } from "@/lib/dock";
 import { emptyForm, type FormValues } from "@/lib/form";
 import { notifyChanged } from "@/lib/live";
@@ -34,8 +34,11 @@ function saveForm(v: FormValues | null) {
   }
 }
 
-/** `dock`: receiving a dock receipt. Its photos and note fill in the form, and saving marks it received. */
-export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: number }) {
+/**
+ * `dock`: receiving an exception log entry. Its photos and note fill in the form, and saving marks it received.
+ * `log`: open on the exception log tab (from "Can't scan it?" on the Scan screen).
+ */
+export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock?: number; log?: boolean }) {
   const navigate = useNavigate();
   const [values, setValues] = useState<FormValues>(loadForm);
   const [mode, setMode] = useState<"new" | "existing">(incoming ? "existing" : "new");
@@ -43,7 +46,7 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
   const [photo, setPhoto] = useState<CapturedPhoto | null>(() => loadPhotoDraft());
   const [slip, setSlip] = useState<CapturedPhoto | null>(() => loadPhotoDraft("slip"));
   const [busy, setBusy] = useState(false);
-  const [tab, setTab] = useState<"new" | "dock">("new");
+  const [tab, setTab] = useState<"new" | "log">(log && !dock ? "log" : "new");
   const [done, setDone] = useState<{ pkg: Pkg; warnings: string[] } | null>(null);
   const jobRef = useRef<HTMLDivElement>(null);
   const [fromDock, setFromDock] = useState<DockReceipt | null>(null);
@@ -56,7 +59,7 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
         const r = await getDockReceipt(dock);
         if (!alive) return;
         if (!r || r.status !== "waiting") {
-          toast(r ? "That dock receipt was already handled." : "That dock receipt is gone.", "error");
+          toast(r ? "That exception was already handled." : "That exception is gone.", "error");
           return;
         }
         setFromDock(r);
@@ -81,9 +84,9 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
           setSlip(slip);
           void savePhotoDraft(slip, "slip");
         }
-        if (!box || (r.slipPhotoPath && !slip)) toast("Couldn't load the dock photos. Take them again if you need them.", "error");
+        if (!box || (r.slipPhotoPath && !slip)) toast("Couldn't load the exception photos. Take them again if you need them.", "error");
       } catch (err) {
-        if (alive) toast(errorText(err, "Could not load the dock receipt."), "error");
+        if (alive) toast(errorText(err, "Could not load the exception."), "error");
       }
     })();
     return () => {
@@ -122,7 +125,7 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
       const result = await receivePackage(values, mode === "existing" ? existing : null, photo, slip);
       if (fromDock) {
         await markDockReceived(fromDock.id, result.pkg.code).catch(() =>
-          toast("Saved, but the dock receipt is still listed. Close it from the floor list.", "error"),
+          toast("Saved, but the exception is still listed. Close it from the floor list.", "error"),
         );
         setFromDock(null);
       }
@@ -187,7 +190,7 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
         {(
           [
             ["new", "New delivery"],
-            ["dock", "Dock receipt"],
+            ["log", "Exception log"],
           ] as const
         ).map(([t, text]) => (
           <button
@@ -205,13 +208,13 @@ export function ReceivePage({ code: incoming, dock }: { code?: string; dock?: nu
           </button>
         ))}
       </div>
-      {tab === "dock" ? (
-        <DockLogForm />
+      {tab === "log" ? (
+        <ExceptionLogForm />
       ) : (
         <>
           {fromDock ? (
             <p className="-mt-1 mb-4 flex items-center gap-2 text-[14px] text-dim">
-              <ClipboardList className="size-4 shrink-0 text-cyan" /> From dock receipt · {fromDock.loggedBy}
+              <ClipboardList className="size-4 shrink-0 text-cyan" /> From exception log · {fromDock.loggedBy}
             </p>
           ) : null}
           <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-6">

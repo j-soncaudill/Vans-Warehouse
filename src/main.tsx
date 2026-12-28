@@ -98,13 +98,14 @@ const moreRoute = createRoute({ getParentRoute: () => rootRoute, path: "/more", 
 const receiveRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/receive",
-  validateSearch: (s: Record<string, unknown>): { code?: string; dock?: number } => ({
+  validateSearch: (s: Record<string, unknown>): { code?: string; dock?: number; log?: boolean } => ({
     ...(typeof s.code === "string" && s.code ? { code: s.code } : {}),
     ...(Number.isInteger(Number(s.dock)) && Number(s.dock) > 0 ? { dock: Number(s.dock) } : {}),
+    ...(s.log === true || s.log === "1" || s.log === 1 ? { log: true } : {}),
   }),
   component: function Receive() {
-    const { code, dock } = receiveRoute.useSearch();
-    return <ReceivePage key={`${code ?? ""}:${dock ?? ""}`} code={code} dock={dock} />;
+    const { code, dock, log } = receiveRoute.useSearch();
+    return <ReceivePage key={`${code ?? ""}:${dock ?? ""}:${log ? 1 : ""}`} code={code} dock={dock} log={log} />;
   },
 });
 

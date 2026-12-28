@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
-import { ListChecks, ScanLine, X } from "lucide-react";
+import { ClipboardList, ListChecks, ScanLine, X } from "lucide-react";
 import { BatchCheckoutSheet } from "@/components/BatchCheckout";
 import { Scanner } from "@/components/Scanner";
 import { PageTitle } from "@/components/Shell";
@@ -89,6 +89,10 @@ export function ScanPage() {
           {busy ? "Looking up…" : "Look up"}
         </Button>
       </form>
+
+      <Link to="/receive" search={{ log: true }} className={cx(btn("ghost"), "mt-6")}>
+        <ClipboardList className="size-[18px]" /> Can't scan it? Log an exception
+      </Link>
 
       {camera ? (
         <Scanner

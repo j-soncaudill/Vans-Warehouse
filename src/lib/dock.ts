@@ -178,6 +178,6 @@ export async function dockPhotos(r: DockReceipt): Promise<{ box: CapturedPhoto |
 /** What goes in the box's notes when it is received from a dock receipt. */
 export function dockNoteForBox(r: DockReceipt): string {
   const when = new Date(r.createdAt).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const head = r.reason ? `Exception log (${reasonLabel(r.reason)?.toLowerCase()}) ${when}.` : `Dock receipt ${when}.`;
+  const head = r.reason ? `Exception log (${reasonLabel(r.reason)?.toLowerCase()}) ${when}.` : `Exception log ${when}.`;
   return [head, r.note?.trim()].filter(Boolean).join(" ");
 }
