@@ -15,14 +15,16 @@ export type DockStatus = "waiting" | "received" | "closed";
 
 /** What happened, as the exception log asks it. Older rows have none. */
 export type ExceptionReason = "delivery" | "wont_scan" | "no_label" | "scanner_down" | "other";
-export const EXCEPTION_REASONS: ReadonlyArray<[ExceptionReason, string]> = [
-  ["delivery", "New delivery"],
+const REASON_LABELS: ReadonlyArray<[ExceptionReason, string]> = [
+  ["delivery", "New delivery"], // no longer offered (a delivery is "No label"); kept so any old entry still reads right
   ["wont_scan", "Label won't scan"],
   ["no_label", "No label"],
   ["scanner_down", "Scanner not working"],
   ["other", "Other"],
 ];
-export const reasonLabel = (r: ExceptionReason | null): string | null => EXCEPTION_REASONS.find(([k]) => k === r)?.[1] ?? null;
+/** The choices the exception log offers. */
+export const EXCEPTION_REASONS = REASON_LABELS.filter(([k]) => k !== "delivery");
+export const reasonLabel = (r: ExceptionReason | null): string | null => REASON_LABELS.find(([k]) => k === r)?.[1] ?? null;
 
 export type DockReceipt = {
   id: number;
@@ -60,7 +62,7 @@ const mapRow = (r: Row): DockReceipt => ({
   id: r.id,
   loggedBy: r.logged_by,
   note: r.note,
-  reason: EXCEPTION_REASONS.some(([k]) => k === r.reason) ? (r.reason as ExceptionReason) : null,
+  reason: REASON_LABELS.some(([k]) => k === r.reason) ? (r.reason as ExceptionReason) : null,
   photoPath: r.photo_path,
   thumbPath: r.thumb_path,
   slipPhotoPath: r.slip_photo_path,

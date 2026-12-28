@@ -115,7 +115,6 @@ export function ExceptionLogPage() {
                       onClick={() => setReason(key)}
                       className={cx(
                         "vw-press min-h-12 rounded-[12px] border px-3 text-[15px] font-semibold",
-                        key === "other" ? "col-span-2" : "",
                         on ? "grad-cyan border-transparent text-white shadow-[0_0_18px_rgb(45_174_196/0.35)]" : "border-line bg-panel text-ink",
                       )}
                     >
