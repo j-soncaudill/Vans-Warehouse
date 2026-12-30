@@ -13,7 +13,9 @@ const moves: Row[] = [];
 const returns: Row[] = [];
 const employees: Row[] = [];
 const dockReceipts: Row[] = [];
-const TABLES: Record<string, Row[]> = { packages: rows, package_moves: moves, returns, employees, dock_receipts: dockReceipts };
+/** One per box of a delivery of several (migrations/010_pieces.sql). */
+const pieces: Row[] = [];
+const TABLES: Record<string, Row[]> = { packages: rows, package_pieces: pieces, package_moves: moves, returns, employees, dock_receipts: dockReceipts };
 /** Tables whose rows are unique by code. */
 const BY_CODE = new Set(["packages", "returns"]);
 const files = new Map<string, Blob>();
@@ -40,6 +42,7 @@ function filtered(url: URL, table: Row[] = rows): Row[] {
     if (["select", "order", "limit", "on_conflict", "columns"].includes(k)) continue;
     const m = /^eq\.(.*)$/.exec(v);
     if (m) out = out.filter((r) => String(r[k]) === m[1]);
+    if (k === "or" && v.includes("piece_count.eq.1")) out = out.filter((r) => r.piece_count == null || r.piece_count === 1);
     const n = /^is\.null$/.exec(v);
     if (n) out = out.filter((r) => r[k] == null);
   }
@@ -75,7 +78,7 @@ function makeRow(item: Record<string, unknown>): Row {
     packing_slip_received: null, quantities: null, damaged: null, color_tag: null, notes: null,
     status: "on_floor", received_at: now, checked_out_to: null, checked_out_at: null,
     barcode_path: null, photo_path: null, thumb_path: null, last_location: null, location_at: null,
-    legacy: false, arrival_unknown: false, slip_photo_path: null, slip_thumb_path: null, created_at: now, updated_at: now,
+    legacy: false, arrival_unknown: false, piece_count: null, slip_photo_path: null, slip_thumb_path: null, created_at: now, updated_at: now,
     ...item,
   } as unknown as Row;
 }
@@ -93,10 +96,42 @@ function makeOther(table: string, item: Record<string, unknown>): Row {
   } as unknown as Row;
 }
 
+/** What the database's triggers do: a delivery changed, so its pieces follow. */
+function toPieces(row: Row, before: Row | null) {
+  const mine = () => pieces.filter((x) => x.package_code === row.code);
+  const want = Number(row.piece_count ?? 1);
+  const drop = (x: Row) => want < 2 || Number(x.n) > want;
+  if (before && before.piece_count !== row.piece_count) {
+    if (mine().some((x) => drop(x) && x.status === "checked_out")) return "A piece you would be removing is checked out. Return it to the floor first.";
+    for (const x of mine().filter(drop)) pieces.splice(pieces.indexOf(x), 1);
+  }
+  const taken = row.status === "checked_out" ? { checked_out_to: row.checked_out_to, checked_out_at: row.checked_out_at } : { checked_out_to: null, checked_out_at: null };
+  for (let n = 1; want > 1 && n <= want; n += 1)
+    if (!mine().some((x) => x.n === n))
+      pieces.push({ id: nextId++, package_code: row.code, n, status: row.status, ...taken, last_location: row.last_location, location_at: row.location_at } as unknown as Row);
+  if (!before) return null;
+  if (before.status !== row.status)
+    for (const x of mine()) if (x.status !== row.status) Object.assign(x, row.status === "checked_out" ? { status: "checked_out", ...taken } : { status: "on_floor" });
+  if (before.last_location !== row.last_location || before.location_at !== row.location_at)
+    for (const x of mine()) if (x.status === "on_floor" || row.status === "checked_out") Object.assign(x, { last_location: row.last_location, location_at: row.location_at });
+  return null;
+}
+
+/** …and the other way: a piece changed, so the delivery follows. */
+function fromPieces(code: unknown) {
+  const row = rows.find((r) => r.code === code);
+  const mine = pieces.filter((x) => x.package_code === code);
+  if (!row || !mine.length) return;
+  const here = mine.filter((x) => x.status === "on_floor");
+  const last = [...mine].sort((a, b) => String(b.checked_out_at ?? "").localeCompare(String(a.checked_out_at ?? "")))[0];
+  Object.assign(row, here.length ? { status: "on_floor" } : { status: "checked_out", checked_out_to: last.checked_out_to, checked_out_at: last.checked_out_at });
+}
+
 async function rest(url: URL, init: RequestInit | undefined, headers: Headers): Promise<Response> {
   const table = url.pathname.split("/").pop();
   const single = (headers.get("accept") ?? "").includes("vnd.pgrst.object");
-  const reply = (data: Row[], status = 200) => {
+  const reply = (found: Row[], status = 200) => {
+    const data = table === "packages" ? found.map((r) => ({ ...r, pieces: pieces.filter((x) => x.package_code === r.code) })) : found;
     if (!single) return json(data, status);
     return data.length === 1 ? json(data[0], status) : json({ code: "PGRST116", message: "no rows" }, 406);
   };
@@ -119,6 +154,7 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
       } else {
         const row = name === "packages" ? makeRow(item) : makeOther(name, item);
         list.push(row);
+        if (name === "packages") toPieces(row, null);
         made.push(row);
       }
     }
@@ -126,7 +162,16 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
   }
   if (method === "PATCH") {
     const hit = filtered(url, list);
-    for (const r of hit) Object.assign(r, body, name === "package_moves" ? {} : { updated_at: now });
+    for (const r of hit) {
+      const before = { ...r };
+      Object.assign(r, body, name === "package_moves" ? {} : { updated_at: now });
+      const refused = name === "packages" ? toPieces(r, before) : null;
+      if (refused) {
+        Object.assign(r, before);
+        return json({ code: "P0001", message: refused }, 400);
+      }
+      if (name === "package_pieces") fromPieces(r.package_code);
+    }
     return reply(hit);
   }
   if (method === "DELETE") {
@@ -134,6 +179,7 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
     for (const r of hit) {
       list.splice(list.indexOf(r), 1);
       // The real schema cascades a package's moves when it is removed.
+      if (name === "packages") for (const x of pieces.filter((y) => y.package_code === r.code)) pieces.splice(pieces.indexOf(x), 1);
       if (name === "packages") for (const m of moves.filter((x) => x.package_code === r.code)) moves.splice(moves.indexOf(m), 1);
     }
     return reply(hit);
@@ -296,6 +342,12 @@ export async function seedDemo() {
       files.set(`package-photos/${row.slip_thumb_path}`, sp.thumb);
     }
     rows.push(row);
+    if (row.code === "VW-EX9K2R") {
+      row.piece_count = 5;
+      toPieces(row, null);
+      const two = pieces.find((x) => x.package_code === row.code && x.n === 2);
+      if (two) Object.assign(two, { status: "checked_out", checked_out_to: "Luis", checked_out_at: at(4) });
+    }
   }
   employees.push(
     makeOther("employees", { name: "Dana", badge: "DEMODANA2026", role: "crew" }),

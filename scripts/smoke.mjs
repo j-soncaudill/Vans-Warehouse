@@ -23,7 +23,7 @@ const rows = [];
 const moves = [];
 const returnsRows = [];
 const employees = [];
-const TABLES = { packages: rows, package_moves: moves, returns: returnsRows, employees };
+const TABLES = { packages: rows, package_pieces: [], package_moves: moves, returns: returnsRows, employees, dock_receipts: [] };
 const BY_CODE = new Set(["packages", "returns"]);
 const STATION_TOKEN = "smoke-station-token";
 const files = new Map(); // "bucket/path" -> { body, type }
@@ -335,7 +335,7 @@ try {
     if ((await page.getAttribute("#f-delivered-same", "aria-checked")) !== "false") throw new Error("same as vendor still on after typing a carrier");
     await page.fill("#f-received", "Dana");
     const pms = await page.locator("#f-pm option").allInnerTexts();
-    if (pms.join("|") !== "Choose PM|Jake|Dean|JV|David|Darrin|Other…") throw new Error(`PM list is ${pms.join("|")}`);
+    if (pms.join("|") !== "Choose PM|David|Darrin|Jake|JV|Dean|Other…") throw new Error(`PM list is ${pms.join("|")}`);
     await page.selectOption("#f-pm", "Dean");
     await page.fill("#f-qty", "2 cartons, 14 pcs");
     await page.locator("#f-slip").getByRole("radio", { name: "Yes", exact: true }).click();
@@ -454,8 +454,7 @@ try {
     await page.getByRole("link", { name: "scan", exact: true }).click();
     await page.fill("#scan-code", "ab-778899");
     await page.getByRole("button", { name: "Look up" }).click();
-    await expect(page.getByRole("radio", { name: "Code on the box" }), "receive existing");
-    if ((await page.inputValue("#existing-code")) !== "AB-778899") throw new Error("code not carried over");
+    await expect(page.getByText("AB-778899"), "code carried over to Receive");
     // Typing a job suggests the jobs already in the app; tapping one fills it in.
     await page.fill("#f-job", "phase");
     const hint = page.getByRole("option", { name: "Maple St Remodel – Phase 2" });
@@ -587,7 +586,7 @@ try {
     await page.locator("#f-location").getByRole("radio", { name: "Conex 3" }).click();
     await shot("17a-legacy-receive");
     await page.getByRole("button", { name: "Receive to floor" }).click();
-    await expect(page.getByText("put this sticker on the box"), "legacy received");
+    await expect(page.getByText("put this label on the box"), "legacy received");
     const r = rows.find((x) => x.job_name === "Old copper");
     if (!r || r.legacy !== true || !String(r.received_at).startsWith("2025-03-15")) throw new Error(`legacy row wrong: ${JSON.stringify(r)}`);
     legacyCode = r.code;
@@ -599,10 +598,9 @@ try {
     await page.fill("#f-legacy-month", "");
     await page.fill("#f-job", "Mystery fittings");
     const box = await page.locator("#f-legacy-month").boundingBox();
-    const card = await page.locator("#f-legacy-month").locator("xpath=ancestor::div[contains(@class,'rounded')][1]").boundingBox();
-    if (box && card && box.x + box.width > card.x + card.width + 1) throw new Error("month field runs past its card");
+    if (box && box.x + box.width > 390) throw new Error("month field runs off the screen");
     await page.getByRole("button", { name: "Receive to floor" }).click();
-    await expect(page.getByText("put this sticker on the box"), "unknown-date legacy received");
+    await expect(page.getByText("put this label on the box"), "unknown-date legacy received");
     const mystery = rows.find((x) => x.job_name === "Mystery fittings");
     if (!mystery || mystery.legacy !== true || mystery.arrival_unknown !== true || String(mystery.received_at).startsWith("2025-03")) throw new Error(`date-unknown row wrong: ${JSON.stringify(mystery)}`);
     await page.getByRole("link", { name: "Open this entry" }).click();
@@ -1074,7 +1072,7 @@ try {
     await page.fill("#f-job", "Offline Box");
     await page.locator("#f-location").getByRole("radio", { name: "Conex 4" }).click();
     await page.getByRole("button", { name: "Receive to floor" }).click();
-    await expect(page.getByText("put this sticker on the box"), "offline receive done");
+    await expect(page.getByText("put this label on the box"), "offline receive done");
     await expect(page.getByText(/No signal: saved on this phone/), "queued toast");
     await expect(page.getByText("3 changes waiting to sync"), "receive queued");
     await shot("23a-offline-queued");

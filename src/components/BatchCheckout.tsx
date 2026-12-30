@@ -6,13 +6,16 @@ import { checkOutMany, type BatchResult, type Pkg } from "@/lib/packages";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
+/** A box, a piece, or a delivery with `boxes` pieces still here. */
+export type BatchItem = Pick<Pkg, "code" | "jobName"> & { boxes?: number };
+
 /** One name, several boxes. Shows what was skipped (already out, removed) instead of overwriting it. */
 export function BatchCheckoutSheet({
   pkgs,
   onCancel,
   onDone,
 }: {
-  pkgs: Array<Pick<Pkg, "code" | "jobName">>;
+  pkgs: BatchItem[];
   onCancel: () => void;
   onDone: (result: BatchResult) => void;
 }) {
@@ -21,6 +24,10 @@ export function BatchCheckoutSheet({
   const [progress, setProgress] = useState(0);
   const [result, setResult] = useState<BatchResult | null>(null);
 
+  const total = pkgs.reduce((n, p) => n + (p.boxes ?? 1), 0);
+  const skipped = new Set(result?.skipped.map((s) => s.code));
+  const taken = pkgs.reduce((n, p) => n + (skipped.has(p.code) ? 0 : (p.boxes ?? 1)), 0);
+
   async function run() {
     setBusy(true);
     try {
@@ -28,7 +35,7 @@ export function BatchCheckoutSheet({
       notifyChanged();
       setResult(r);
       if (!r.skipped.length) {
-        toast(`Checked out ${plural(r.done.length, "box", "boxes")} to ${who.trim()}.`);
+        toast(`Checked out ${plural(total, "box", "boxes")} to ${who.trim()}.`);
         onDone(r);
       }
     } catch (err) {
@@ -43,7 +50,7 @@ export function BatchCheckoutSheet({
       <Overlay title="Check out" onClose={() => onDone(result)} closeLabel="Done">
         <div className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]">
           <h2 className="font-sans text-[26px] leading-tight font-bold tracking-[-0.02em]">
-            {plural(result.done.length, "box", "boxes")} checked out
+            {plural(taken, "box", "boxes")} checked out
             {result.skipped.length ? `, ${result.skipped.length} skipped` : ""}
           </h2>
           <ul className="m-0 flex list-none flex-col p-0">
@@ -81,11 +88,12 @@ export function BatchCheckoutSheet({
         }}
         className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
       >
-        <p className="text-[15px] text-dim">{plural(pkgs.length, "box", "boxes")}</p>
+        <p className="text-[15px] text-dim">{plural(total, "box", "boxes")}</p>
         <ul className="m-0 flex max-h-[34vh] list-none flex-col overflow-y-auto p-0">
           {pkgs.map((p) => (
             <li key={p.code} className="flex items-center gap-2 border-b border-hair py-1.5 text-[14px]">
               <span className="min-w-0 flex-1 truncate">{p.jobName}</span>
+              {(p.boxes ?? 1) > 1 ? <span className="shrink-0 text-[12px] text-amber">all {p.boxes} pieces</span> : null}
               <span className="code text-[12px] text-cyan">{p.code}</span>
             </li>
           ))}
@@ -105,7 +113,7 @@ export function BatchCheckoutSheet({
           onChange={(e) => setWho(e.target.value)}
         />
         <Button big variant="primary" type="submit" disabled={busy || !who.trim() || !pkgs.length}>
-          {busy ? `Checking out ${progress} of ${pkgs.length}…` : `Check out ${plural(pkgs.length, "box", "boxes")}`}
+          {busy ? `Checking out ${progress} of ${pkgs.length}…` : `Check out ${plural(total, "box", "boxes")}`}
         </Button>
       </form>
     </Overlay>

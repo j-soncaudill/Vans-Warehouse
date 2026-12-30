@@ -76,6 +76,33 @@ export function Field({ label, htmlFor, hint, children }: { label: string; htmlF
   );
 }
 
+/** − 3 + : a small count, sized for gloves. */
+export function Stepper({ label, value, min, max, onChange, big }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; big?: boolean }) {
+  const key = cx("vw-press flex shrink-0 items-center justify-center rounded-[10px] border border-line bg-raised text-ink disabled:opacity-35", big ? "size-14 text-[26px]" : "size-11 text-[20px]");
+  return (
+    <div role="group" aria-label={label} className="flex items-center gap-1.5">
+      <button type="button" aria-label={`Fewer ${label}`} disabled={value <= min} onClick={() => onChange(value - 1)} className={key}>
+        −
+      </button>
+      <input
+        type="text"
+        inputMode="numeric"
+        aria-label={label}
+        value={value}
+        onFocus={(e) => e.currentTarget.select()}
+        onChange={(e) => {
+          const n = Number(e.target.value.replace(/\D/g, ""));
+          onChange(Math.min(max, Math.max(min, n || min)));
+        }}
+        className={cx("bg-transparent text-center font-sans font-bold text-white tabular-nums outline-none focus:text-cyan", big ? "w-16 text-[30px]" : "w-9 text-[18px]")}
+      />
+      <button type="button" aria-label={`More ${label}`} disabled={value >= max} onClick={() => onChange(value + 1)} className={key}>
+        +
+      </button>
+    </div>
+  );
+}
+
 /** Yes / No / blank. Tapping the selected answer again clears it. */
 export function YesNoBlank({
   id,

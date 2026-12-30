@@ -6,6 +6,7 @@ import sql006 from "../../supabase/migrations/006_badges.sql?raw";
 import sql007 from "../../supabase/migrations/007_badge_roles.sql?raw";
 import sql008 from "../../supabase/migrations/008_dock_receipts.sql?raw";
 import sql009 from "../../supabase/migrations/009_exception_log.sql?raw";
+import sql010 from "../../supabase/migrations/010_pieces.sql?raw";
 import { pendingUpgrades } from "@/lib/supabase";
 
 /** Database updates in the order they must run. Each is safe to run twice. */
@@ -18,6 +19,7 @@ export const UPGRADES = [
   { id: "007", label: "admin badges (update 007)", adds: "admin badges", sql: sql007 },
   { id: "008", label: "dock receipts (update 008)", adds: "dock receipts", sql: sql008 },
   { id: "009", label: "exception log (update 009)", adds: "the exception log", sql: sql009 },
+  { id: "010", label: "piece labels (update 010)", adds: "a label for every piece", sql: sql010 },
 ] as const;
 
 /** What the last schema probe found missing; all of them if it found none. */

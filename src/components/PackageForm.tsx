@@ -2,7 +2,8 @@ import { Check } from "lucide-react";
 import { LocationPicker } from "@/components/LocationPicker";
 import { JobInput } from "@/components/JobInput";
 import { PmPicker, VendorPicker } from "@/components/VendorPicker";
-import { Field, YesNoBlank, cx } from "@/components/ui";
+import { Field, Stepper, YesNoBlank, cx } from "@/components/ui";
+import { MAX_PIECES } from "@/lib/pieces";
 import { COLOR_HEX, COLOR_TAGS, type FormValues } from "@/lib/form";
 
 type TextKey = "poNumber" | "deliveredBy" | "receivedBy";
@@ -115,7 +116,7 @@ export function PackageForm({
           rows={2}
           className="field resize-y"
           maxLength={1000}
-          placeholder="Count, size, pieces, anything on the box"
+          placeholder="Size, contents, anything on the box"
           value={values.quantities}
           onChange={(e) => onChange({ quantities: e.target.value })}
         />
@@ -159,6 +160,14 @@ export function PackageForm({
         </div>
       </Field>
   );
+  const pieces = withLocation ? (
+      <Field label="How many boxes or pieces?" htmlFor="f-pieces">
+        <div id="f-pieces" className="flex items-center justify-between gap-3 rounded-[12px] border border-line bg-panel p-2 pl-3.5">
+          <span className="text-[13px] leading-snug text-dim">{values.pieces > 1 ? `${values.pieces} labels, one for each` : "1 label"}</span>
+          <Stepper big label="pieces" value={values.pieces} min={1} max={MAX_PIECES} onChange={(n) => onChange({ pieces: n })} />
+        </div>
+      </Field>
+  ) : null;
   const location = withLocation ? (
         <Field label="Last known location" htmlFor="f-location" hint="required">
           <LocationPicker id="f-location" value={values.location} onChange={(location) => onChange({ location })} />
@@ -185,6 +194,7 @@ export function PackageForm({
       <div className="flex flex-col gap-4">
         <LegacySwitch values={values} onChange={onChange} />
         {job}
+        {pieces}
         {color}
         {location}
         <details className="vw-details group rounded-[var(--radius-box)] border border-line bg-panel/60">
@@ -204,6 +214,7 @@ export function PackageForm({
     <div className="flex flex-col gap-4">
       <LegacySwitch values={values} onChange={onChange} />
       {job}
+      {pieces}
       {details}
       {color}
       {location}

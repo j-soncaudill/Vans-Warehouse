@@ -4,6 +4,7 @@ import { idbGet, idbSet } from "@/lib/idb";
 import type { Move } from "@/lib/locations";
 import type { Pkg, PkgStatus } from "@/lib/packages";
 import type { CapturedPhoto } from "@/lib/photo";
+import { clampPieces, findIn, newPieces, parsePiece, withCheckout, withMove } from "@/lib/pieces";
 import { IS_DEMO } from "@/lib/supabase";
 
 /**
@@ -14,6 +15,7 @@ import { IS_DEMO } from "@/lib/supabase";
  * phone made first are never overwritten; they land in "Couldn't sync" instead.
  */
 
+/** `code` is the label scanned: a whole entry, or one piece of it (VW-ABC123-3). */
 type OpBase = { id: string; at: string; code: string; jobName: string };
 export type ReceiveOp = OpBase & { kind: "receive"; values: FormValues; existing: boolean; photo: CapturedPhoto | null; slip: CapturedPhoto | null };
 export type MoveOp = OpBase & { kind: "move"; from: string | null; to: string; by: string };
@@ -56,7 +58,8 @@ export function useOffline() {
 export const loaded: Promise<void> = (async () => {
   if (IS_DEMO) return;
   const [s, m, o, f] = await Promise.all([idbGet<Pkg[]>(SNAP), idbGet<Record<string, Move[]>>(MOVES), idbGet<Op[]>(OUTBOX), idbGet<FailedOp[]>(FAILED)]);
-  snapshot = new Map((s ?? []).map((p) => [p.code, p]));
+  // Lists saved before piece labels have no pieces.
+  snapshot = new Map((s ?? []).map((p) => [p.code, { ...p, pieceCount: p.pieceCount ?? null, pieces: p.pieces ?? [] }]));
   moves = m ?? {};
   outbox = o ?? [];
   failed = f ?? [];
@@ -131,10 +134,13 @@ export const cachedMoves = (code: string): Move[] | undefined => moves[code];
 function overlay(base: Map<string, Pkg>): Map<string, Pkg> {
   const out = new Map(base);
   for (const op of [...outbox].sort((a, b) => a.at.localeCompare(b.at))) {
-    const cur = out.get(op.code);
-    if (op.kind === "receive" && !cur) out.set(op.code, pendingPkg(op));
-    else if (op.kind === "move" && cur && (!cur.locationAt || cur.locationAt < op.at)) out.set(op.code, { ...cur, lastLocation: op.to, locationAt: op.at });
-    else if (op.kind === "checkout" && cur && cur.status === "on_floor") out.set(op.code, { ...cur, status: "checked_out", checkedOutTo: op.who, checkedOutAt: op.at });
+    if (op.kind === "receive") {
+      if (!out.has(op.code)) out.set(op.code, pendingPkg(op));
+      continue;
+    }
+    const hit = findIn(out, op.code);
+    if (!hit) continue;
+    out.set(hit.pkg.code, op.kind === "move" ? withMove(hit.pkg, hit.n, op.to, op.at) : withCheckout(hit.pkg, hit.n, op.who, op.at));
   }
   return out;
 }
@@ -142,8 +148,6 @@ function overlay(base: Map<string, Pkg>): Map<string, Pkg> {
 export function withPending(list: Pkg[], status: PkgStatus | "all"): Pkg[] {
   if (!outbox.length) return list;
   const merged = overlay(new Map(list.map((p) => [p.code, p])));
-  // A box received offline isn't on the server list yet.
-  for (const op of outbox) if (op.kind === "receive" && !merged.has(op.code)) merged.set(op.code, pendingPkg(op));
   return [...merged.values()].filter((p) => status === "all" || p.status === status);
 }
 
@@ -157,12 +161,15 @@ export function cachedList(status: PkgStatus | "all"): Pkg[] | null {
 }
 
 export function cachedGet(code: string): Pkg | null | undefined {
-  const all = overlay(snapshot);
-  return all.has(code) ? all.get(code)! : snapshot.size ? null : undefined;
+  const hit = findIn(overlay(snapshot), code);
+  return hit ? hit.pkg : snapshot.size ? null : undefined;
 }
 
+/** Is this action about the entry `code`, or one of its pieces? */
+const about = (op: Op, code: string) => op.code === code || (!snapshot.has(op.code) && parsePiece(op.code)?.parent === code);
+
 export function pendingFor(code: string): Op[] {
-  return outbox.filter((o) => o.code === code);
+  return outbox.filter((o) => about(o, code));
 }
 
 /** How a box received offline looks until it syncs. */
@@ -170,6 +177,7 @@ export function pendingPkg(op: ReceiveOp): Pkg {
   const v = op.values;
   const yn = (x: string) => (x === "yes" ? true : x === "no" ? false : null);
   const t = (x: string) => x.trim() || null;
+  const count = clampPieces(v.pieces);
   return {
     id: -1,
     code: op.code,
@@ -198,6 +206,8 @@ export function pendingPkg(op: ReceiveOp): Pkg {
     arrivalUnknown: v.legacy && !v.legacyMonth,
     slipPhotoPath: null,
     slipThumbPath: null,
+    pieceCount: count,
+    pieces: newPieces(count, v.location.trim() || null, op.at),
   };
 }
 
@@ -229,7 +239,7 @@ export function finish(op: Op, failure?: string) {
 
 /** A receive that couldn't sync takes the moves / check-outs done to that box offline with it. */
 export function dropFollowers(code: string, why: string) {
-  for (const o of outbox.filter((x) => x.code === code)) finish(o, why);
+  for (const o of outbox.filter((x) => about(x, code))) finish(o, why);
 }
 
 export function dismissFailed(id?: string) {

@@ -3,8 +3,9 @@ import { isPlausibleCode, isReturnCode, normalizeCode } from "@/lib/codes";
 import { listAllMoves } from "@/lib/locations";
 import { COLOR_TAGS } from "@/lib/form";
 import { listPackages, type Pkg } from "@/lib/packages";
+import { MAX_PIECES, isMulti, piecesOut } from "@/lib/pieces";
 import { dataUrlToBlob, photoFromFile, uploadPhoto } from "@/lib/photo";
-import { renderSticker, stickerPath } from "@/lib/sticker";
+import { labelsFor, renderSticker, stickerPath } from "@/lib/sticker";
 import { listReturns, setReturnPhoto, type Ret } from "@/lib/returns";
 import { BARCODES_BUCKET, PHOTOS_BUCKET, sb } from "@/lib/supabase";
 
@@ -12,7 +13,7 @@ import { BARCODES_BUCKET, PHOTOS_BUCKET, sb } from "@/lib/supabase";
  * Zip layout:
  *   packages.json   every record (the restore source of truth)
  *   packages.csv    same records for a spreadsheet
- *   stickers/<code>.png
+ *   stickers/<code>.png   one per piece (<code>-3.png) for deliveries of several
  *   photos/<code>.jpg   full compressed photo
  *   slip-photos/<code>.jpg  packing slip photo
  *   moves.json      location history, oldest first
@@ -40,12 +41,15 @@ export const CSV_COLUMNS = [
   "locationAt",
   "legacy",
   "arrivalUnknown",
+  "pieceCount",
+  "piecesOut",
   "stickerFile",
   "photoFile",
   "slipPhotoFile",
 ] as const;
 
 export type BackupRecord = Omit<Pkg, "id" | "barcodePath" | "photoPath" | "thumbPath" | "updatedAt" | "slipPhotoPath" | "slipThumbPath"> & {
+  piecesOut: number | null;
   stickerFile: string | null;
   photoFile: string | null;
   slipPhotoFile: string | null;
@@ -86,8 +90,16 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
   const records: BackupRecord[] = [];
   let i = 0;
   for (const p of packages) {
-    let sticker = await download(BARCODES_BUCKET, p.barcodePath);
-    if (!sticker) sticker = await renderSticker(p).catch(() => null);
+    const labels = labelsFor(p);
+    const multi = isMulti(p);
+    let sticker = multi ? null : await download(BARCODES_BUCKET, p.barcodePath);
+    if (!sticker && !multi) sticker = await renderSticker(labels[0]).catch(() => null);
+    if (multi) {
+      for (const l of labels) {
+        const png = await renderSticker(l).catch(() => null);
+        if (png) zip.file(`stickers/${l.code}.png`, png);
+      }
+    }
     const photo = await download(PHOTOS_BUCKET, p.photoPath);
     const slip = await download(PHOTOS_BUCKET, p.slipPhotoPath);
     const stickerFile = sticker ? `stickers/${p.code}.png` : null;
@@ -117,6 +129,9 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
       locationAt: p.locationAt,
       legacy: p.legacy,
       arrivalUnknown: p.arrivalUnknown,
+      pieceCount: p.pieceCount,
+      pieces: p.pieces,
+      piecesOut: multi ? piecesOut(p).length : null,
       stickerFile,
       photoFile,
       slipPhotoFile,
@@ -127,7 +142,7 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
   zip.file("packages.csv", toCsv(records));
 
   const moves = await listAllMoves();
-  zip.file("moves.json", JSON.stringify({ moves: moves.map(({ code, from, to, by, at }) => ({ code, from, to, by, at })) }, null, 2));
+  zip.file("moves.json", JSON.stringify({ moves: moves.map(({ code, from, to, by, at, piece }) => ({ code, from, to, by, at, piece })) }, null, 2));
 
   const returns = await listReturns("all");
   const returnRecords: ReturnRecord[] = [];
@@ -179,7 +194,34 @@ export function recordToRow(raw: unknown) {
     // Older backups have no legacy field; those boxes are not legacy.
     legacy: bool(r.legacy) === true,
     arrival_unknown: bool(r.legacy) === true && bool(r.arrivalUnknown) === true,
+    // Null in backups from before piece labels.
+    piece_count: pieceNo(r.pieceCount),
   };
+}
+
+const pieceNo = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= MAX_PIECES ? v : null);
+
+/** A record's pieces → rows. Empty for a single box. */
+export function piecesToRows(code: string, raw: unknown) {
+  const r = (raw ?? {}) as Record<string, unknown>;
+  const count = pieceNo(r.pieceCount) ?? 1;
+  if (count < 2 || !Array.isArray(r.pieces)) return [];
+  return (r.pieces as Array<Record<string, unknown> | null>).flatMap((x) => {
+    const n = pieceNo(x?.n);
+    if (!x || !n || n > count) return [];
+    const out = x.status === "checked_out";
+    return [
+      {
+        package_code: code,
+        n,
+        status: out ? "checked_out" : "on_floor",
+        checked_out_to: out ? str(x.checkedOutTo, 80) : null,
+        checked_out_at: out ? date(x.checkedOutAt) : null,
+        last_location: str(x.lastLocation, 60),
+        location_at: date(x.locationAt),
+      },
+    ];
+  });
 }
 
 /** One returns.json entry → a row, or null for junk. */
@@ -240,8 +282,16 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
       continue;
     }
     const { code } = row;
+    // Start its pieces over, so they end up exactly as they are in the zip.
+    await sb().from("package_pieces").delete().eq("package_code", code);
     const { error } = await sb().from("packages").upsert(row, { onConflict: "code" });
     if (error) throw new Error(`Could not restore ${code}: ${error.message}`);
+    const pieceRows = piecesToRows(code, item);
+    if (pieceRows.length) {
+      const up = await sb().from("package_pieces").upsert(pieceRows, { onConflict: "package_code,n" });
+      if (up.error) throw new Error(`Could not restore the pieces of ${code}: ${up.error.message}`);
+    }
+    const multi = (row.piece_count ?? 1) > 1;
     restored += 1;
     restoredCodes.add(code);
 
@@ -251,8 +301,9 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
     if (!stickerBlob && item && typeof (item as { barcodePng?: unknown }).barcodePng === "string") {
       stickerBlob = dataUrlToBlob((item as { barcodePng: string }).barcodePng);
     }
-    if (!stickerBlob) stickerBlob = await renderSticker({ code, jobName: row.job_name, poNumber: row.po_number, pm: row.pm, receivedAt: row.received_at, legacy: row.legacy, arrivalUnknown: row.arrival_unknown }).catch(() => null);
-    if (stickerBlob) {
+    if (!stickerBlob && !multi)
+      stickerBlob = await renderSticker({ code, jobName: row.job_name, poNumber: row.po_number, pm: row.pm, receivedAt: row.received_at, legacy: row.legacy, arrivalUnknown: row.arrival_unknown, piece: row.piece_count === 1 ? { n: 1, of: 1 } : null }).catch(() => null);
+    if (stickerBlob && !multi) {
       const path = stickerPath(code);
       const up = await sb()
         .storage.from(BARCODES_BUCKET)
@@ -304,7 +355,7 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
     const rows = moves
       .map((m) => (m && typeof m === "object" ? (m as Record<string, unknown>) : null))
       .filter((m): m is Record<string, unknown> => !!m && typeof m.code === "string" && restoredCodes.has(normalizeCode(m.code as string)) && !!str(m.to, 60))
-      .map((m) => ({ package_code: normalizeCode(m.code as string), from_location: str(m.from, 60), to_location: str(m.to, 60), moved_by: str(m.by, 80), moved_at: date(m.at) ?? new Date().toISOString() }));
+      .map((m) => ({ package_code: normalizeCode(m.code as string), from_location: str(m.from, 60), to_location: str(m.to, 60), moved_by: str(m.by, 80), piece: pieceNo(m.piece), moved_at: date(m.at) ?? new Date().toISOString() }));
     const codes = [...new Set(rows.map((r) => r.package_code))];
     for (const c of codes) await sb().from("package_moves").delete().eq("package_code", c);
     if (rows.length) {

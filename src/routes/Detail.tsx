@@ -1,17 +1,18 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
-import { ArrowRight, Camera, FileText, MapPin, Pencil, Trash2, Undo2 } from "lucide-react";
+import { ArrowRight, Boxes, Camera, Check, FileText, MapPin, Pencil, Trash2, Undo2 } from "lucide-react";
 import { LocationPicker } from "@/components/LocationPicker";
 import { ColorChip, DamageChip, LegacyChip } from "@/components/Package";
 import { PackageForm } from "@/components/PackageForm";
 import { PhotoCamera, PhotoViewer } from "@/components/PhotoCamera";
-import { StickerButtons, StickerPreview } from "@/components/Sticker";
-import { BackButton, Button, Confirm, Overlay, btn, errorText, toast } from "@/components/ui";
+import { LabelSet } from "@/components/Sticker";
+import { BackButton, Button, Confirm, Overlay, Stepper, btn, cx, errorText, toast } from "@/components/ui";
 import { normalizeCode } from "@/lib/codes";
 import { formFromPkg, type FormValues } from "@/lib/form";
 import { notifyChanged, useLiveQuery } from "@/lib/live";
 import { listMoves } from "@/lib/locations";
-import { checkOut, editPackage, getPackage, movePackage, removePackage, replacePhoto, replaceSlipPhoto, returnToFloor, type Pkg } from "@/lib/packages";
+import { checkOut, checkOutMany, editPackage, getPackage, movePackage, removePackage, replacePhoto, replaceSlipPhoto, returnToFloor, setPieceCount, type Pkg } from "@/lib/packages";
+import { MAX_PIECES, isMulti, pieceCode, piecesHere, piecesOut, places, stateOf } from "@/lib/pieces";
 import { photoUrl, type CapturedPhoto } from "@/lib/photo";
 import { ago, receivedText, stamp } from "@/lib/time";
 import { useIsAdmin } from "@/lib/role";
@@ -56,14 +57,23 @@ export function DetailPage({ code: rawCode }: { code: string }) {
         </Link>
       </div>
     );
-  return <Entry pkg={pkg} />;
+  // A piece's label (VW-ABC123-3) opens the whole delivery with that piece ticked.
+  return <Entry pkg={pkg} focus={stateOf(pkg, code).n} />;
 }
 
-function Entry({ pkg }: { pkg: Pkg }) {
+function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
   const navigate = useNavigate();
   const router = useRouter();
   const onFloor = pkg.status === "on_floor";
   const admin = useIsAdmin();
+  const multi = isMulti(pkg);
+  const here = piecesHere(pkg);
+  const [ticked, setTicked] = useState<Set<number>>(() => new Set(focus ? [focus] : []));
+  // Only pieces still here can be picked; another phone may have just taken one.
+  const picked = here.filter((x) => ticked.has(x.n));
+  const some = multi && picked.length > 0 && picked.length < here.length;
+  const nPicked = picked.length || here.length;
+  const [splitting, setSplitting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<FormValues>(() => formFromPkg(pkg));
   const [busy, setBusy] = useState(false);
@@ -99,6 +109,18 @@ function Entry({ pkg }: { pkg: Pkg }) {
       setBusy(false);
     }
   }
+
+  /** The ticked pieces, or with none ticked the whole delivery. */
+  async function takeOut(who: string) {
+    if (!some) return checkOut(pkg.code, who);
+    const r = await checkOutMany(picked.map((x) => ({ code: pieceCode(pkg.code, x.n), jobName: `piece ${x.n}` })), who);
+    if (r.skipped.length) throw new Error(r.skipped.map((s) => `${s.jobName}: ${s.reason}`).join(", "));
+  }
+  async function moveTo(to: string, who: string) {
+    if (!some) return movePackage(pkg.code, to, who);
+    await Promise.all(picked.filter((x) => x.lastLocation !== to).map((x) => movePackage(pieceCode(pkg.code, x.n), to, who)));
+  }
+  const which = some ? `${picked.length === 1 ? "piece" : "pieces"} ${picked.map((x) => x.n).join(", ")} of ${pkg.pieces.length}` : multi ? `all ${here.length} pieces here` : null;
 
   const back = () => (router.history.length > 1 ? router.history.back() : void navigate({ to: onFloor ? "/" : "/out" }));
 
@@ -143,11 +165,11 @@ function Entry({ pkg }: { pkg: Pkg }) {
             : "self-start rounded-[6px] border border-line bg-raised px-2 py-0.5 text-[12px] text-ink"
         }
       >
-        {onFloor ? "On the floor" : `Checked out · ${pkg.checkedOutTo ?? "?"} · ${stamp(pkg.checkedOutAt)}`}
+        {onFloor ? (multi && here.length < pkg.pieces.length ? `On the floor · ${here.length} of ${pkg.pieces.length} here` : multi ? `On the floor · ${pkg.pieces.length} pieces` : "On the floor") : `Checked out · ${pkg.checkedOutTo ?? "?"} · ${stamp(pkg.checkedOutAt)}`}
       </div>
       {!onFloor && pkg.lastLocation ? (
         <p className="-mt-3 flex items-center gap-1.5 text-[14px] text-dim">
-          <MapPin aria-hidden className="size-4 text-cyan" strokeWidth={2} /> Taken from <span className="text-white">{pkg.lastLocation}</span>
+          <MapPin aria-hidden className="size-4 text-cyan" strokeWidth={2} /> Taken from <span className="text-white">{places(pkg).join(" + ")}</span>
         </p>
       ) : null}
 
@@ -165,13 +187,82 @@ function Entry({ pkg }: { pkg: Pkg }) {
         <MapPin className="size-5 shrink-0 text-cyan" strokeWidth={2} />
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="text-[11px] text-faint lowercase">last known location</span>
-          <span className="truncate font-sans text-[17px] font-semibold text-white">{pkg.lastLocation ?? "Not set"}</span>
-          {pkg.locationAt ? <span className="text-[12px] text-dim">marked {ago(pkg.locationAt)}</span> : null}
+          <span className="font-sans text-[17px] leading-tight font-semibold text-white">{places(pkg).join(" + ") || "Not set"}</span>
+          {pkg.locationAt && places(pkg).length < 2 ? <span className="text-[12px] text-dim">marked {ago(pkg.locationAt)}</span> : null}
         </div>
         <Button className="w-auto! shrink-0 px-4" disabled={busy} onClick={() => setMoving(true)}>
-          Move
+          {some ? `Move ${picked.length}` : "Move"}
         </Button>
       </section>
+
+      {multi ? (
+        <section aria-label="Pieces" className="flex flex-col gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="section-label">pieces{here.length ? " · tick the ones you're taking or moving" : ""}</span>
+            {picked.length ? (
+              <button type="button" onClick={() => setTicked(new Set())} className="vw-press min-h-8 px-2 text-[13px] text-cyan">
+                clear
+              </button>
+            ) : null}
+          </div>
+          <ul className="m-0 flex list-none flex-col overflow-hidden rounded-[12px] border border-line bg-panel p-0">
+            {pkg.pieces.map((x) => {
+              const out = x.status === "checked_out";
+              const on = !out && ticked.has(x.n);
+              const text = (
+                <span className="flex min-w-0 flex-1 items-baseline gap-3">
+                  <span className={cx("shrink-0 font-sans text-[16px] font-semibold tabular-nums", out ? "text-faint" : "text-white")}>
+                    {x.n} of {pkg.pieces.length}
+                  </span>
+                  <span className={cx("min-w-0 truncate text-[13px]", out ? "text-amber" : "text-dim")}>
+                    {out ? `out · ${x.checkedOutTo ?? "?"} · ${ago(x.checkedOutAt)}` : (x.lastLocation ?? "").toLowerCase()}
+                  </span>
+                </span>
+              );
+              return (
+                <li key={x.n} className={cx("border-b border-hair last:border-b-0", on && "bg-cyan/[0.08]")}>
+                  {out ? (
+                    <div className="flex min-h-13 items-center gap-3 py-1.5 pr-2 pl-3.5">
+                      {text}
+                      {admin ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void act(() => returnToFloor(pieceCode(pkg.code, x.n)), `Piece ${x.n} is back on the floor.`)}
+                          aria-label={`Return piece ${x.n} to the floor`}
+                          className="vw-press flex min-h-10 shrink-0 items-center gap-1.5 rounded-[8px] border border-line px-2.5 text-[13px] text-ink"
+                        >
+                          <Undo2 aria-hidden className="size-4" /> return
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={on}
+                      aria-label={`Piece ${x.n} of ${pkg.pieces.length}`}
+                      onClick={() =>
+                        setTicked((cur) => {
+                          const next = new Set(cur);
+                          if (!next.delete(x.n)) next.add(x.n);
+                          return next;
+                        })
+                      }
+                      className="flex min-h-13 w-full items-center gap-3 py-1.5 pr-3.5 pl-3.5 text-left"
+                    >
+                      {text}
+                      <span aria-hidden className={cx("flex size-6 shrink-0 items-center justify-center rounded-[6px] border-2", on ? "border-cyan bg-cyan text-cyan-ink" : "border-line")}>
+                        {on ? <Check className="size-4" strokeWidth={3.2} /> : null}
+                      </span>
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ) : null}
 
       {full && !imgBroken ? (
         <button type="button" onClick={() => setViewer(true)} aria-label="Open full photo" className="block overflow-hidden rounded-[12px] border border-line bg-black">
@@ -186,11 +277,11 @@ function Entry({ pkg }: { pkg: Pkg }) {
 
       {onFloor ? (
         <Button big variant="primary" disabled={busy} onClick={() => setCheckout(true)}>
-          Check out
+          {!multi ? "Check out" : picked.length ? `Check out ${nPicked === 1 ? `piece ${picked[0].n}` : `${nPicked} pieces`}` : `Check out ${here.length === 1 ? "the last piece" : `all ${here.length} here`}`}
         </Button>
       ) : admin ? (
         <Button big variant="primary" disabled={busy} onClick={() => void act(() => returnToFloor(pkg.code), "Back on the floor.")}>
-          <Undo2 className="size-5" /> Return to floor
+          <Undo2 className="size-5" /> {multi ? `Return all ${pkg.pieces.length} to floor` : "Return to floor"}
         </Button>
       ) : null}
 
@@ -205,8 +296,8 @@ function Entry({ pkg }: { pkg: Pkg }) {
         <Row label="Packing slip" value={yn(pkg.packingSlip)} />
         <Row label="Damage" value={yn(pkg.damaged)} />
         <Row label="Notes" value={pkg.notes} />
-        {!onFloor ? <Row label="Taken from" value={pkg.lastLocation} /> : null}
-        {!onFloor ? <Row label="Taken by" value={`${pkg.checkedOutTo ?? ""} · ${stamp(pkg.checkedOutAt)}`} /> : null}
+        {!onFloor && !multi ? <Row label="Taken from" value={pkg.lastLocation} /> : null}
+        {!onFloor && !multi ? <Row label="Taken by" value={`${pkg.checkedOutTo ?? ""} · ${stamp(pkg.checkedOutAt)}`} /> : null}
       </dl>
 
       {slipFull || admin ? (
@@ -259,6 +350,7 @@ function Entry({ pkg }: { pkg: Pkg }) {
                     <span className={i === 0 ? "text-white" : "text-ink"}>{m.to}</span>
                   </span>
                   <span className="text-[12px] text-faint">
+                    {m.piece ? <span className="text-cyan">piece {m.piece} · </span> : null}
                     {stamp(m.at)}
                     {m.by ? ` · ${m.by}` : ""}
                   </span>
@@ -269,10 +361,9 @@ function Entry({ pkg }: { pkg: Pkg }) {
         </section>
       ) : null}
 
-      <section aria-label="Sticker" className="flex flex-col gap-3">
-        <span className="section-label">sticker</span>
-        <StickerPreview info={pkg} />
-        <StickerButtons info={pkg} />
+      <section aria-label="Labels" className="flex flex-col gap-3">
+        <span className="section-label">{multi ? "labels" : "label"}</span>
+        <LabelSet key={pkg.pieces.length} pkg={pkg} only={focus} />
       </section>
 
       {admin ? (
@@ -280,6 +371,11 @@ function Entry({ pkg }: { pkg: Pkg }) {
           {onFloor ? (
             <Button onClick={() => setEditing(true)} disabled={busy}>
               <Pencil className="size-5" /> Edit details
+            </Button>
+          ) : null}
+          {onFloor ? (
+            <Button onClick={() => setSplitting(true)} disabled={busy}>
+              <Boxes className="size-5" /> {multi ? "Change how many pieces" : "Split into pieces"}
             </Button>
           ) : null}
           <Button variant="danger" onClick={() => setConfirmRemove(true)} disabled={busy}>
@@ -291,12 +387,14 @@ function Entry({ pkg }: { pkg: Pkg }) {
       {checkout ? (
         <CheckoutSheet
           pkg={pkg}
+          which={which}
           busy={busy}
           onCancel={() => setCheckout(false)}
           onConfirm={(who) =>
-            void act(() => checkOut(pkg.code, who), `Checked out to ${who}.`).then((ok) => {
+            void act(() => takeOut(who), `Checked out to ${who}.`).then((ok) => {
               if (ok) {
                 setCheckout(false);
+                setTicked(new Set());
               }
             })
           }
@@ -306,11 +404,30 @@ function Entry({ pkg }: { pkg: Pkg }) {
       {moving ? (
         <MoveSheet
           pkg={pkg}
+          which={which}
+          now={some ? [...new Set(picked.map((x) => x.lastLocation ?? "unknown"))] : places(pkg)}
           busy={busy}
           onCancel={() => setMoving(false)}
           onConfirm={(to, who) =>
-            void act(() => movePackage(pkg.code, to, who), `Marked at ${to}.`).then((ok) => {
-              if (ok) setMoving(false);
+            void act(() => moveTo(to, who), `Marked at ${to}.`).then((ok) => {
+              if (!ok) return;
+              setMoving(false);
+              setTicked(new Set());
+            })
+          }
+        />
+      ) : null}
+
+      {splitting && admin ? (
+        <SplitSheet
+          pkg={pkg}
+          busy={busy}
+          onCancel={() => setSplitting(false)}
+          onConfirm={(n) =>
+            void act(() => setPieceCount(pkg.code, n), n > 1 ? `${n} pieces. Print the labels below.` : "One box again.").then((ok) => {
+              if (!ok) return;
+              setSplitting(false);
+              setTicked(new Set());
             })
           }
         />
@@ -319,7 +436,7 @@ function Entry({ pkg }: { pkg: Pkg }) {
       {confirmRemove && admin ? (
         <Confirm
           title={`Remove ${pkg.code}?`}
-          body="Deletes it on every phone, with its sticker and photos. Can't be undone."
+          body={multi ? `Deletes all ${pkg.pieces.length} pieces on every phone, with the photos. Can't be undone.` : "Deletes it on every phone, with its sticker and photos. Can't be undone."}
           confirmLabel="Remove for good"
           danger
           busy={busy}
@@ -361,13 +478,51 @@ function Entry({ pkg }: { pkg: Pkg }) {
   );
 }
 
+/** How many boxes this entry really is. Each gets its own numbered label. */
+function SplitSheet({ pkg, busy, onCancel, onConfirm }: { pkg: Pkg; busy: boolean; onCancel: () => void; onConfirm: (n: number) => void }) {
+  const was = Math.max(1, pkg.pieces.length);
+  // Pieces that are out can't be dropped, so the count can't go below the highest one.
+  const min = Math.max(1, ...piecesOut(pkg).map((x) => x.n));
+  const [n, setN] = useState(was === 1 ? 2 : was);
+  return (
+    <Overlay title={was === 1 ? "Split into pieces" : "Change how many pieces"} onClose={onCancel} closeLabel="Cancel">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (n !== was) onConfirm(n);
+        }}
+        className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
+      >
+        <p className="m-0 text-[15px] text-dim">
+          {pkg.jobName} · <span className="code text-cyan">{pkg.code}</span>
+        </p>
+        {pkg.quantities ? <p className="m-0 rounded-[10px] border border-line bg-panel px-3.5 py-2.5 text-[14px] whitespace-pre-wrap text-ink">{pkg.quantities}</p> : null}
+        <h2 className="m-0 font-sans text-[28px] leading-tight font-bold tracking-[-0.02em]">How many boxes or pieces?</h2>
+        <div className="self-center py-2">
+          <Stepper big label="pieces" value={n} min={min} max={MAX_PIECES} onChange={setN} />
+        </div>
+        <p className="m-0 text-[14px] leading-snug text-dim">
+          {n > 1 ? `You'll get ${n} new labels. Put one on each box, over the old one. Old labels stop working for check-out.` : "It goes back to one box with one label. Print it again after saving."}
+        </p>
+        <span className="flex-1" />
+        <Button big variant="primary" type="submit" disabled={busy || n === was}>
+          {busy ? "Saving…" : n > 1 ? `Make it ${n} pieces` : "Make it one box"}
+        </Button>
+      </form>
+    </Overlay>
+  );
+}
+
 function CheckoutSheet({
   pkg,
+  which,
   busy,
   onCancel,
   onConfirm,
 }: {
   pkg: Pkg;
+  /** "pieces 2, 5 of 7"; null for a single box. */
+  which: string | null;
   busy: boolean;
   onCancel: () => void;
   onConfirm: (who: string) => void;
@@ -384,6 +539,7 @@ function CheckoutSheet({
       >
         <p className="text-[15px] text-dim">
           {pkg.jobName} · <span className="code text-cyan">{pkg.code}</span>
+          {which ? <span className="block text-ink">{which}</span> : null}
         </p>
         <label htmlFor="taken-by" className="font-sans text-[28px] leading-tight font-bold tracking-[-0.02em]">
           Checked out by:
@@ -410,18 +566,22 @@ function CheckoutSheet({
 
 function MoveSheet({
   pkg,
+  which,
+  now,
   busy,
   onCancel,
   onConfirm,
 }: {
   pkg: Pkg;
+  which: string | null;
+  now: string[];
   busy: boolean;
   onCancel: () => void;
   onConfirm: (to: string, who: string) => void;
 }) {
   const [to, setTo] = useState("");
   const [who, setWho] = useState("");
-  const same = to.trim() !== "" && to.trim() === (pkg.lastLocation ?? "");
+  const same = to.trim() !== "" && now.length === 1 && to.trim() === now[0];
   const ready = to.trim() && who.trim() && !same;
   return (
     <Overlay title="Move" onClose={onCancel} closeLabel="Cancel">
@@ -434,8 +594,9 @@ function MoveSheet({
       >
         <p className="text-[15px] text-dim">
           {pkg.jobName} · <span className="code text-cyan">{pkg.code}</span>
+          {which ? <span className="block text-ink">{which}</span> : null}
         </p>
-        <p className="text-[13px] text-faint">now at {pkg.lastLocation ?? "unknown"}</p>
+        <p className="text-[13px] text-faint">now at {now.join(" + ") || "unknown"}</p>
         <h2 className="m-0 font-sans text-[28px] leading-tight font-bold tracking-[-0.02em]">Moved to:</h2>
         <LocationPicker id="move-to" value={to} onChange={setTo} />
         {same ? <p className="text-[13px] text-danger">It's already marked there.</p> : null}

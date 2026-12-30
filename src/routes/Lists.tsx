@@ -9,10 +9,18 @@ import { Button, btn, cx } from "@/components/ui";
 import { COLOR_HEX, COLOR_TAGS } from "@/lib/form";
 import { useLiveQuery } from "@/lib/live";
 import { listPackages, type Pkg, type PkgStatus } from "@/lib/packages";
+import { boxesHere, isMulti, lastOutAt, pieceCode, piecesOut, places, takers } from "@/lib/pieces";
+
+/** The out list also has deliveries still partly on the floor: some of their pieces are out. */
+async function loadList(status: PkgStatus): Promise<Pkg[]> {
+  if (status === "on_floor") return listPackages(status);
+  const [out, floor] = await Promise.all([listPackages("checked_out"), listPackages("on_floor")]);
+  return [...out, ...floor.filter((p) => piecesOut(p).length > 0)].sort((a, b) => (lastOutAt(b) ?? "").localeCompare(lastOutAt(a) ?? ""));
+}
 
 function matches(p: Pkg, q: string) {
   if (!q) return true;
-  return [p.jobName, p.code, p.poNumber, p.vendor, p.pm, p.deliveredBy, p.receivedBy, p.quantities, p.notes, p.checkedOutTo, p.colorTag, p.lastLocation, p.legacy ? "legacy" : null]
+  return [p.jobName, p.code, p.poNumber, p.vendor, p.pm, p.deliveredBy, p.receivedBy, p.quantities, p.notes, takers(p), p.colorTag, ...places(p), ...(isMulti(p) ? p.pieces.map((x) => pieceCode(p.code, x.n)) : []), p.legacy ? "legacy" : null]
     .filter(Boolean)
     .join(" ")
     .toLowerCase()
@@ -32,7 +40,7 @@ function readLegacyOpen() {
 const byLegacyAge = (a: Pkg, b: Pkg) => Number(a.arrivalUnknown) - Number(b.arrivalUnknown) || b.receivedAt.localeCompare(a.receivedAt);
 
 function PackageList({ status }: { status: PkgStatus }) {
-  const { data, error, loading, reload } = useLiveQuery(`list:${status}`, () => listPackages(status));
+  const { data, error, loading, reload } = useLiveQuery(`list:${status}`, () => loadList(status));
   const [q, setQ] = useState("");
   const [color, setColor] = useState("");
   const [place, setPlace] = useState("");
@@ -52,7 +60,7 @@ function PackageList({ status }: { status: PkgStatus }) {
     () =>
       all.filter(
         (p) =>
-          matches(p, q.trim().toLowerCase()) && (!color || p.colorTag === color) && (!place || p.lastLocation === place) && (!legacyOnly || p.legacy),
+          matches(p, q.trim().toLowerCase()) && (!color || p.colorTag === color) && (!place || places(p).includes(place)) && (!legacyOnly || p.legacy),
       ),
     [all, q, color, place, legacyOnly],
   );
@@ -74,11 +82,13 @@ function PackageList({ status }: { status: PkgStatus }) {
       return !v;
     });
   const visible = legacyOpen ? [...recent, ...legacy] : recent;
+  // Ticking a delivery takes every piece still here.
+  const pickedBoxes = picked ? all.filter((p) => picked.has(p.code)).reduce((n, p) => n + boxesHere(p), 0) : 0;
   const usedColors = COLOR_TAGS.filter((t) => all.some((p) => p.colorTag === t));
   // Only places something is actually at, busiest first.
   const usedPlaces = useMemo(() => {
     const counts = new Map<string, number>();
-    for (const p of all) if (p.lastLocation) counts.set(p.lastLocation, (counts.get(p.lastLocation) ?? 0) + 1);
+    for (const p of all) for (const at of places(p)) counts.set(at, (counts.get(at) ?? 0) + 1);
     return [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
   }, [all]);
   // Rows present on first load cascade in; rows that show up later (another
@@ -231,7 +241,7 @@ function PackageList({ status }: { status: PkgStatus }) {
             <ul className="flex flex-col border-t border-hair">
               {recent.map((p, i) => (
                 <li key={p.id} className={isNew(p.id) ? "vw-new" : "vw-row"} style={{ "--i": i } as CSSProperties}>
-                  <PackageCard pkg={p} select={picked ? { on: picked.has(p.code), toggle: () => toggle(p.code) } : undefined} />
+                  <PackageCard pkg={p} asOut={!floor} select={picked ? { on: picked.has(p.code), toggle: () => toggle(p.code) } : undefined} />
                 </li>
               ))}
             </ul>
@@ -272,14 +282,14 @@ function PackageList({ status }: { status: PkgStatus }) {
         <div className="fixed inset-x-0 bottom-[calc(92px+env(safe-area-inset-bottom))] z-40 px-4">
           <div className="mx-auto max-w-2xl">
             <Button big variant="primary" onClick={() => setBatch(true)}>
-              Check out {picked.size} {picked.size === 1 ? "box" : "boxes"}
+              Check out {pickedBoxes} {pickedBoxes === 1 ? "box" : "boxes"}
             </Button>
           </div>
         </div>
       ) : null}
       {batch && picked ? (
         <BatchCheckoutSheet
-          pkgs={all.filter((p) => picked.has(p.code))}
+          pkgs={all.filter((p) => picked.has(p.code)).map((p) => ({ code: p.code, jobName: p.jobName, boxes: boxesHere(p) }))}
           onCancel={() => setBatch(false)}
           onDone={() => {
             setBatch(false);

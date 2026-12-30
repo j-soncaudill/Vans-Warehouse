@@ -2,8 +2,9 @@ import { isPlausibleCode, mintCode, normalizeCode } from "@/lib/codes";
 import { formToRow, type FormValues } from "@/lib/form";
 import { cleanLocation, moveRow } from "@/lib/locations";
 import { removePhotoFiles, uploadPhoto, type CapturedPhoto } from "@/lib/photo";
-import { stickerPath, uploadSticker } from "@/lib/sticker";
+import { labelsFor, stickerPath, uploadSticker } from "@/lib/sticker";
 import { notifyChanged } from "@/lib/live";
+import { clampPieces, isMulti, parsePiece, places, rollup, stateOf, withCheckout, withMove, type Piece } from "@/lib/pieces";
 import * as offline from "@/lib/offline";
 import type { CheckoutOp, MoveOp, Op, ReceiveOp } from "@/lib/offline";
 import { BARCODES_BUCKET, PHOTOS_BUCKET, isTableMissing, sb } from "@/lib/supabase";
@@ -40,6 +41,10 @@ export type Pkg = {
   slipThumbPath: string | null;
   /** Legacy box whose arrival nobody knows; receivedAt is just when it was logged. */
   arrivalUnknown: boolean;
+  /** How many boxes came. Null = received before piece labels, so nobody said. */
+  pieceCount: number | null;
+  /** One per box, for deliveries of two or more; otherwise empty. */
+  pieces: Piece[];
 };
 
 export type PkgRow = {
@@ -70,13 +75,15 @@ export type PkgRow = {
   slip_photo_path?: string | null;
   slip_thumb_path?: string | null;
   arrival_unknown?: boolean | null;
+  piece_count?: number | null;
+  pieces?: Array<{ n: number; status: string; checked_out_to: string | null; checked_out_at: string | null; last_location: string | null; location_at: string | null }> | null;
 };
 
 const COLUMNS =
-  "id, code, job_name, po_number, vendor, delivered_by, received_by, pm, packing_slip_received, quantities, damaged, color_tag, notes, status, received_at, checked_out_to, checked_out_at, barcode_path, photo_path, thumb_path, last_location, location_at, updated_at, legacy, slip_photo_path, slip_thumb_path, arrival_unknown";
+  "id, code, job_name, po_number, vendor, delivered_by, received_by, pm, packing_slip_received, quantities, damaged, color_tag, notes, status, received_at, checked_out_to, checked_out_at, barcode_path, photo_path, thumb_path, last_location, location_at, updated_at, legacy, slip_photo_path, slip_thumb_path, arrival_unknown, piece_count, pieces:package_pieces(n, status, checked_out_to, checked_out_at, last_location, location_at)";
 
 export function mapRow(r: PkgRow): Pkg {
-  return {
+  return rollup({
     id: Number(r.id),
     code: r.code,
     jobName: r.job_name,
@@ -104,7 +111,18 @@ export function mapRow(r: PkgRow): Pkg {
     slipPhotoPath: r.slip_photo_path ?? null,
     slipThumbPath: r.slip_thumb_path ?? null,
     arrivalUnknown: r.arrival_unknown === true,
-  };
+    pieceCount: r.piece_count ?? null,
+    pieces: (r.pieces ?? [])
+      .map((x) => ({
+        n: Number(x.n),
+        status: x.status === "checked_out" ? ("checked_out" as const) : ("on_floor" as const),
+        checkedOutTo: x.checked_out_to,
+        checkedOutAt: x.checked_out_at,
+        lastLocation: x.last_location,
+        locationAt: x.location_at,
+      }))
+      .sort((a, b) => a.n - b.n),
+  });
 }
 
 function fail(error: { message?: string; code?: string } | null, fallback: string): never {
@@ -163,6 +181,16 @@ async function fetchPackage(code: string): Promise<Pkg | null> {
   return data ? mapRow(data as PkgRow) : null;
 }
 
+/** The entry a label belongs to: its own code, or a piece of a delivery (VW-ABC123-3). */
+async function fetchByLabel(code: string): Promise<Pkg | null> {
+  const exact = await fetchPackage(code);
+  if (exact) return exact;
+  const ref = parsePiece(code);
+  const parent = ref ? await fetchPackage(ref.parent) : null;
+  return parent && ref && parent.pieces.some((x) => x.n === ref.n) ? parent : null;
+}
+
+/** A piece's label gives the whole delivery; stateOf(pkg, code) picks out that piece. */
 export async function getPackage(raw: string): Promise<Pkg | null> {
   await offline.loaded;
   const code = normalizeCode(raw);
@@ -173,8 +201,8 @@ export async function getPackage(raw: string): Promise<Pkg | null> {
   };
   if (offline.isOffline()) return fallback();
   try {
-    const pkg = await fetchPackage(code);
-    offline.rememberOne(code, pkg);
+    const pkg = await fetchByLabel(code);
+    offline.rememberOne(pkg?.code ?? code, pkg);
     // A box received offline exists only on this phone until it syncs.
     return pkg ? (offline.withPending([pkg], "all")[0] ?? pkg) : (offline.cachedGet(code) ?? null);
   } catch (err) {
@@ -183,13 +211,39 @@ export async function getPackage(raw: string): Promise<Pkg | null> {
   }
 }
 
-async function update(code: string, patch: Record<string, unknown>, guard?: PkgStatus): Promise<Pkg | null> {
+async function update(code: string, patch: Record<string, unknown>, guard?: PkgStatus, singleOnly = false): Promise<Pkg | null> {
   let q = sb().from("packages").update(patch).eq("code", code);
   if (guard) q = q.eq("status", guard);
+  if (singleOnly) q = q.or("piece_count.is.null,piece_count.eq.1");
   const { data, error } = await q.select(COLUMNS).maybeSingle();
   if (error) fail(error, "Could not save.");
-  return data ? mapRow(data as PkgRow) : null;
+  return data ? settled(mapRow(data as PkgRow)) : null;
 }
+
+/** A save answers with the pieces as they were before it. With several pieces, look again. */
+async function settled(pkg: Pkg): Promise<Pkg> {
+  return (pkg.pieceCount ?? 1) > 1 || pkg.pieces.length ? ((await fetchPackage(pkg.code)) ?? pkg) : pkg;
+}
+
+/** Changes one piece, if it's still in the state expected. False when it isn't (or there's no such piece). */
+async function updatePiece(ref: { parent: string; n: number }, patch: Record<string, unknown>, guard?: PkgStatus): Promise<boolean> {
+  let q = sb().from("package_pieces").update(patch).eq("package_code", ref.parent).eq("n", ref.n);
+  if (guard) q = q.eq("status", guard);
+  const { data, error } = await q.select("n");
+  if (error) fail(error, "Could not save.");
+  return (data ?? []).length > 0;
+}
+
+/** After a piece saved. The save already counts, so losing signal here must not queue it again. */
+async function afterPiece(ref: { parent: string; n: number }, local: () => Pkg | null | undefined): Promise<Pkg> {
+  const pkg = (await fetchPackage(ref.parent).catch(() => null)) ?? local();
+  if (!pkg) throw new Error("Saved, but the entry could not be loaded.");
+  offline.rememberOne(pkg.code, pkg);
+  return pkg;
+}
+
+/** A label like VW-ABC123-3 only ever belongs to a delivery that has that piece. */
+const isPieceLabel = (code: string) => /^VW-[A-Z0-9]{6}-\d{1,2}$/.test(code);
 
 export type ReceiveResult = { pkg: Pkg; warnings: string[]; queued?: boolean };
 
@@ -216,6 +270,7 @@ export async function receivePackage(
   if (existingCode) {
     code = normalizeCode(existingCode);
     if (!isPlausibleCode(code)) throw new Error("That barcode does not look valid. Use letters, numbers, dot, dash.");
+    if (isPieceLabel(code)) throw new Error("That label is one piece of another delivery. Use a new code for this box.");
     if (await getPackage(code).catch(() => null)) throw new Error(`${code} is already in the warehouse. Scan it to open it.`);
   } else {
     code = mintCode();
@@ -242,22 +297,25 @@ async function receiveNow(values: FormValues, code: string, photo: CapturedPhoto
   const when = at ?? new Date().toISOString();
   const { data, error } = await sb()
     .from("packages")
-    .insert({ ...(at && !("received_at" in row) ? { received_at: at } : {}), ...row, code, status: "on_floor", last_location: location, location_at: when })
+    .insert({ ...(at && !("received_at" in row) ? { received_at: at } : {}), ...row, code, status: "on_floor", piece_count: clampPieces(values.pieces), last_location: location, location_at: when })
     .select(COLUMNS)
     .single();
   if (error) {
     if (error.code === "23505") throw new DuplicateCode(code);
     fail(error, "Receive failed.");
   }
-  let pkg = mapRow(data as PkgRow);
+  let pkg = await settled(mapRow(data as PkgRow));
   const warnings: string[] = [];
   const moved = await sb().from("package_moves").insert({ ...moveRow(code, null, location, row.received_by), ...(at ? { moved_at: at } : {}) });
   if (moved.error) warnings.push("The location was saved, but its history entry was not.");
   const patch: Record<string, unknown> = {};
 
-  const barcodePath = await uploadSticker(pkg);
-  if (barcodePath) patch.barcode_path = barcodePath;
-  else warnings.push("Sticker file did not upload. You can still save or print it.");
+  // Piece labels are drawn when they're needed; only a single box keeps a file.
+  if (!isMulti(pkg)) {
+    const barcodePath = await uploadSticker(labelsFor(pkg)[0]);
+    if (barcodePath) patch.barcode_path = barcodePath;
+    else warnings.push("Sticker file did not upload. You can still save or print it.");
+  }
 
   if (photo) {
     try {
@@ -287,10 +345,26 @@ export async function editPackage(code: string, values: FormValues): Promise<Pkg
   if (!pkg) throw new Error("It was checked out or removed. Reload and try again.");
   // The sticker shows the job, PO, PM and received date, so redraw it when any of them changes.
   const shown = (p: Pkg) => [p.jobName, p.poNumber, p.pm, p.legacy, p.receivedAt, p.arrivalUnknown].join("|");
-  if (before && shown(before) !== shown(pkg)) {
-    await uploadSticker(pkg);
+  if (before && !isMulti(pkg) && shown(before) !== shown(pkg)) {
+    await uploadSticker(labelsFor(pkg)[0]);
   }
   return pkg;
+}
+
+/**
+ * Splits an entry into pieces, or corrects the count. New pieces start where
+ * the entry is. The database refuses to drop a piece that's checked out.
+ */
+export async function setPieceCount(code: string, count: number): Promise<Pkg> {
+  const n = clampPieces(count);
+  const pkg = await update(code, { piece_count: n, ...(n > 1 ? { barcode_path: null } : {}) }, "on_floor");
+  if (!pkg) throw new Error("It was checked out or removed. Reload and try again.");
+  if (n > 1) {
+    await sb().storage.from(BARCODES_BUCKET).remove([stickerPath(code)]).catch(() => undefined);
+    return pkg;
+  }
+  const path = await uploadSticker(labelsFor(pkg)[0]);
+  return path ? ((await update(code, { barcode_path: path })) ?? pkg) : pkg;
 }
 
 /** New photo replaces the old one. Allowed only while the box is on the floor. */
@@ -320,21 +394,44 @@ export async function replaceSlipPhoto(code: string, photo: CapturedPhoto): Prom
   return pkg;
 }
 
-export async function checkOut(code: string, takenBy: string): Promise<Pkg> {
+/** A delivery's own code was scanned, but each box has its own label now. */
+export class ScanThePiece extends Error {
+  constructor(public pkg: Pkg) {
+    super(`${pkg.pieces.length} separate pieces. Scan the label on each box.`);
+  }
+}
+
+/**
+ * `code` is a single box, one piece (VW-ABC123-3), or a whole delivery, which
+ * takes every piece still here. With `scanned`, a whole delivery is refused:
+ * an old label left on a box must not check out all of them.
+ */
+export async function checkOut(code: string, takenBy: string, scanned = false): Promise<Pkg> {
   const who = takenBy.trim().slice(0, 80);
   if (!who) throw new Error("Enter who it was checked out by.");
   const queue = async () => {
     const cur = offline.cachedGet(code);
-    if (cur?.status === "checked_out") throw new Error("Already checked out, or removed.");
+    if (cur && scanned && cur.code === code && isMulti(cur)) throw new ScanThePiece(cur);
+    if (cur && stateOf(cur, code).status === "checked_out") throw new Error("Already checked out, or removed.");
     const op: CheckoutOp = { kind: "checkout", id: offline.newOpId(), at: new Date().toISOString(), code, jobName: cur?.jobName ?? code, who };
     await offline.enqueue(op);
     return offline.cachedGet(code) ?? ({ ...(cur as Pkg), status: "checked_out", checkedOutTo: who, checkedOutAt: op.at } as Pkg);
   };
   if (offline.isOffline()) return queue();
   try {
-    const pkg = await update(code, { status: "checked_out", checked_out_to: who, checked_out_at: new Date().toISOString() }, "on_floor");
-    if (!pkg) throw new Error("Already checked out, or removed.");
-    return pkg;
+    const patch = { status: "checked_out", checked_out_to: who, checked_out_at: new Date().toISOString() };
+    const ref = parsePiece(code);
+    if (ref && (await updatePiece(ref, patch, "on_floor"))) {
+      return await afterPiece(ref, () => {
+        const cur = offline.cachedGet(code);
+        return cur ? withCheckout(cur, ref.n, who, patch.checked_out_at) : cur;
+      });
+    }
+    const pkg = await update(code, patch, "on_floor", scanned);
+    if (pkg) return pkg;
+    const now = scanned ? await fetchPackage(code) : null;
+    if (now && isMulti(now)) throw new ScanThePiece(now);
+    throw new Error("Already checked out, or removed.");
   } catch (err) {
     if (offline.isNetworkError(err)) return queue();
     throw err;
@@ -354,7 +451,8 @@ export async function checkOutMany(pkgs: Array<Pick<Pkg, "code" | "jobName">>, t
       result.done.push(await checkOut(p.code, who));
     } catch {
       const now = await getPackage(p.code).catch(() => null);
-      const reason = !now ? "removed" : now.status === "checked_out" ? `already out to ${now.checkedOutTo ?? "someone"}` : "did not save";
+      const st = now ? stateOf(now, p.code) : null;
+      const reason = !st ? "removed" : st.status === "checked_out" ? `already out to ${st.checkedOutTo ?? "someone"}` : "did not save";
       result.skipped.push({ code: p.code, jobName: p.jobName, reason });
     }
     onEach?.((n += 1));
@@ -362,7 +460,7 @@ export async function checkOutMany(pkgs: Array<Pick<Pkg, "code" | "jobName">>, t
   return result;
 }
 
-/** Records where the box is now, plus a history entry. Works on the floor or checked out. */
+/** Records where a box, one piece, or everything still here is now, plus a history entry. Works on the floor or checked out. */
 export async function movePackage(code: string, to: string, movedBy: string): Promise<Pkg> {
   const place = cleanLocation(to);
   const who = movedBy.trim().slice(0, 80);
@@ -370,15 +468,17 @@ export async function movePackage(code: string, to: string, movedBy: string): Pr
   if (!who) throw new Error("Enter who moved it.");
   const current = await getPackage(code);
   if (!current) throw new Error("That package is gone.");
-  if (current.lastLocation === place) throw new Error(`It's already marked at ${place}.`);
+  const from = stateOf(current, code).lastLocation;
+  const already = current.code === code && isMulti(current) ? places(current).length === 1 && from === place : from === place;
+  if (already) throw new Error(`It's already marked at ${place}.`);
   const queue = async () => {
-    const op: MoveOp = { kind: "move", id: offline.newOpId(), at: new Date().toISOString(), code, jobName: current.jobName, from: current.lastLocation, to: place, by: who };
+    const op: MoveOp = { kind: "move", id: offline.newOpId(), at: new Date().toISOString(), code, jobName: current.jobName, from, to: place, by: who };
     await offline.enqueue(op);
-    return offline.cachedGet(code) ?? { ...current, lastLocation: place, locationAt: op.at };
+    return offline.cachedGet(code) ?? withMove(current, stateOf(current, code).n, place, op.at);
   };
   if (offline.isOffline()) return queue();
   try {
-    return await moveNow(code, current.lastLocation, place, who);
+    return await moveNow(code, from, place, who);
   } catch (err) {
     if (offline.isNetworkError(err)) return queue();
     throw err;
@@ -391,24 +491,37 @@ export async function movePackage(code: string, to: string, movedBy: string): Pr
  */
 async function moveNow(code: string, from: string | null, place: string, who: string, at?: string): Promise<Pkg> {
   const when = at ?? new Date().toISOString();
+  const target = await fetchByLabel(code);
+  if (!target) throw new Error("That package is gone.");
+  const n = stateOf(target, code).n;
   const { error } = await sb()
     .from("package_moves")
-    .insert({ ...moveRow(code, from, place, who), ...(at ? { moved_at: at } : {}) });
+    .insert({ ...moveRow(target.code, from, place, who, n), ...(at ? { moved_at: at } : {}) });
   if (error) {
     if (offline.isNetworkError(error)) throw error;
-    if (!(await fetchPackage(code))) throw new Error("That package is gone.");
+    if (!(await fetchPackage(target.code))) throw new Error("That package is gone.");
     throw new Error("The move did not save.");
+  }
+  if (n !== null) {
+    let pq = sb().from("package_pieces").update({ last_location: place, location_at: when }).eq("package_code", target.code).eq("n", n);
+    if (at) pq = pq.or(`location_at.is.null,location_at.lt."${at}"`);
+    const { error: pieceErr } = await pq;
+    if (pieceErr) fail(pieceErr, "Could not save.");
+    return afterPiece({ parent: target.code, n }, () => withMove(target, n, place, when));
   }
   let q = sb().from("packages").update({ last_location: place, location_at: when }).eq("code", code);
   if (at) q = q.or(`location_at.is.null,location_at.lt."${at}"`);
   const { data, error: upErr } = await q.select(COLUMNS).maybeSingle();
   if (upErr) fail(upErr, "Could not save.");
-  const pkg = data ? mapRow(data as PkgRow) : await fetchPackage(code);
+  const pkg = data ? await settled(mapRow(data as PkgRow)) : await fetchPackage(code);
   if (!pkg) throw new Error("That package is gone.");
   return pkg;
 }
 
+/** Puts a box, one piece, or a whole delivery back. */
 export async function returnToFloor(code: string): Promise<Pkg> {
+  const ref = parsePiece(code);
+  if (ref && (await updatePiece(ref, { status: "on_floor" }, "checked_out"))) return afterPiece(ref, () => offline.cachedGet(code));
   const pkg = await update(code, { status: "on_floor" }, "checked_out");
   if (!pkg) throw new Error("Already on the floor, or removed.");
   return pkg;
@@ -481,21 +594,28 @@ async function syncOne(op: Op): Promise<string | null> {
       throw err;
     }
   }
-  const now = await fetchPackage(op.code);
+  const now = await fetchByLabel(op.code);
   if (!now) return `${op.code} was removed before this synced.`;
   if (op.kind === "move") {
     const pkg = await moveNow(op.code, op.from, op.to, op.by, op.at);
-    offline.rememberOne(op.code, pkg);
+    offline.rememberOne(pkg.code, pkg);
     return null;
   }
   // Check-out: first to sync wins.
-  if (now.status === "checked_out") return `${op.code} was already checked out to ${now.checkedOutTo ?? "someone"} at ${clock(now.checkedOutAt ?? op.at)}. Yours to ${op.who} wasn't applied.`;
-  const pkg = await update(op.code, { status: "checked_out", checked_out_to: op.who, checked_out_at: op.at }, "on_floor");
+  const st = stateOf(now, op.code);
+  if (st.status === "checked_out") return `${op.code} was already checked out to ${st.checkedOutTo ?? "someone"} at ${clock(st.checkedOutAt ?? op.at)}. Yours to ${op.who} wasn't applied.`;
+  const patch = { status: "checked_out", checked_out_to: op.who, checked_out_at: op.at };
+  const pkg =
+    st.n === null
+      ? await update(op.code, patch, "on_floor")
+      : (await updatePiece({ parent: now.code, n: st.n }, patch, "on_floor"))
+        ? await afterPiece({ parent: now.code, n: st.n }, () => withCheckout(now, st.n, op.who, op.at))
+        : null;
   if (!pkg) {
-    const again = await fetchPackage(op.code);
-    return `${op.code} was already checked out to ${again?.checkedOutTo ?? "someone"}. Yours to ${op.who} wasn't applied.`;
+    const again = await fetchByLabel(op.code);
+    return `${op.code} was already checked out to ${(again && stateOf(again, op.code).checkedOutTo) ?? "someone"}. Yours to ${op.who} wasn't applied.`;
   }
-  offline.rememberOne(op.code, pkg);
+  offline.rememberOne(pkg.code, pkg);
   return null;
 }
 

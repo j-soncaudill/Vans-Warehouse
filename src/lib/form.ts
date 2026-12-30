@@ -47,6 +47,8 @@ export type FormValues = {
   legacy: boolean;
   /** About when a legacy box arrived, "YYYY-MM"; "" = date unknown. */
   legacyMonth: string;
+  /** Receive only: how many boxes came. Each gets its own label. */
+  pieces: number;
 };
 
 export function emptyForm(): FormValues {
@@ -65,6 +67,7 @@ export function emptyForm(): FormValues {
     location: DEFAULT_LOCATION,
     legacy: false,
     legacyMonth: "",
+    pieces: 1,
   };
 }
 
@@ -95,6 +98,7 @@ export function formFromPkg(pkg: Pkg): FormValues {
     location: pkg.lastLocation ?? "",
     legacy: pkg.legacy,
     legacyMonth: pkg.legacy && !pkg.arrivalUnknown ? pkg.receivedAt.slice(0, 7) : "",
+    pieces: pkg.pieceCount ?? 1,
   };
 }
 

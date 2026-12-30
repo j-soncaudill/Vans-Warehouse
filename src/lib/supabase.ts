@@ -76,8 +76,9 @@ export async function probeSchema(): Promise<SchemaState> {
     // keep working once that migration runs; nothing is dropped.
     // Legacy boxes came after that (migrations/003), then slip photos and
     // admin alerts (migrations/004), "date unknown" (005), station badges (006)
-    // dock receipts (008) and the exception log's reason (009).
-    const [loc, ret, legacy, slip, unknown, badges, dock] = await Promise.all([
+    // dock receipts (008) the exception log's reason (009)
+    // and piece labels (010).
+    const [loc, ret, legacy, slip, unknown, badges, dock, pieces] = await Promise.all([
       sb().from("packages").select("last_location").limit(1),
       sb().from("returns").select("id").limit(1),
       sb().from("packages").select("legacy").limit(1),
@@ -85,6 +86,7 @@ export async function probeSchema(): Promise<SchemaState> {
       sb().from("packages").select("arrival_unknown").limit(1),
       sb().from("employees").select("id, role").limit(1),
       sb().from("dock_receipts").select("id, reason").limit(1),
+      sb().from("packages").select("piece_count").limit(1),
     ]);
     missing = [];
     if (isColumnMissing(loc.error) || isTableMissing(ret.error)) missing.push("002");
@@ -95,8 +97,9 @@ export async function probeSchema(): Promise<SchemaState> {
     else if (isColumnMissing(badges.error)) missing.push("007");
     if (isTableMissing(dock.error)) missing.push("008", "009");
     else if (isColumnMissing(dock.error)) missing.push("009");
+    if (isColumnMissing(pieces.error)) missing.push("010");
     if (missing.length) return "upgrade";
-    if (loc.error || ret.error || legacy.error || slip.error || unknown.error || badges.error || dock.error) return "offline";
+    if (loc.error || ret.error || legacy.error || slip.error || unknown.error || badges.error || dock.error || pieces.error) return "offline";
     return "ready";
   } catch {
     return "offline";

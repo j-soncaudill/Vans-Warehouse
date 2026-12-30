@@ -53,7 +53,7 @@ describe("backup", () => {
         packingSlip: null, quantities: "1\n2", damaged: null, colorTag: null, notes: null, status: "on_floor",
         receivedAt: "2026-01-01T00:00:00Z", checkedOutTo: null, checkedOutAt: null,
       lastLocation: null,
-      locationAt: null, legacy: false, arrivalUnknown: false, stickerFile: null, photoFile: null, slipPhotoFile: null,
+      locationAt: null, legacy: false, arrivalUnknown: false, pieceCount: null, pieces: [], piecesOut: null, stickerFile: null, photoFile: null, slipPhotoFile: null,
       },
     ]);
     expect(csv).toContain('"A, ""B"""');
@@ -137,5 +137,65 @@ describe("badges", async () => {
   it("is never mistaken for a box code", () => {
     expect(pickCode("VW-BADGE:ABCD2345EFGH")).toBeNull();
     expect(pickCode("VW-ABC123")).toBe("VW-ABC123");
+  });
+});
+
+describe("pieces", async () => {
+  const P = await import("@/lib/pieces");
+  const { mapRow } = await import("@/lib/packages");
+  const { labelsFor } = await import("@/lib/sticker");
+  const { piecesToRows } = await import("@/lib/backup");
+  const at = "2026-12-30T12:00:00Z";
+  const base = { id: 1, code: "VW-ABC234", job_name: "J", status: "on_floor", received_at: at, last_location: "Warehouse", location_at: at, piece_count: 3 };
+  const piece = (n: number, extra = {}) => ({ n, status: "on_floor", checked_out_to: null, checked_out_at: null, last_location: "Warehouse", location_at: at, ...extra });
+  const pkg = mapRow({ ...base, pieces: [piece(3), piece(1), piece(2)] } as never);
+
+  it("reads a piece label, and never mistakes a delivery's own code for one", () => {
+    expect(P.parsePiece("VW-ABC234-3")).toEqual({ parent: "VW-ABC234", n: 3 });
+    expect(P.parsePiece("VW-ABC234-99")?.n).toBe(99);
+    for (const c of ["VW-ABC234", "VW-234567", "VW-ABC234-0", "VW-ABC234-100", "012345678905"]) expect(P.parsePiece(c)).toBeNull();
+    expect(pickCode("VW-ABC234-3")).toBe("VW-ABC234-3");
+  });
+  it("prefers an exact code over a piece", () => {
+    const own = { ...pkg, code: "VW-ABC234-2", pieces: [] };
+    expect(P.findIn(new Map([[pkg.code, pkg], [own.code, own]]), "VW-ABC234-2")).toEqual({ pkg: own, n: null });
+    expect(P.findIn(new Map([[pkg.code, pkg]]), "VW-ABC234-2")).toEqual({ pkg, n: 2 });
+    expect(P.findIn(new Map([[pkg.code, pkg]]), "VW-ABC234-4")).toBeNull();
+  });
+  it("keeps the delivery on the floor until the last piece goes", () => {
+    const one = P.withCheckout(pkg, 2, "Dana", "2026-12-30T13:00:00Z");
+    expect([one.status, P.boxesOut(one), P.boxesHere(one)]).toEqual(["on_floor", 1, 2]);
+    expect(P.stateOf(one, "VW-ABC234-2")).toMatchObject({ status: "checked_out", checkedOutTo: "Dana" });
+    expect(P.stateOf(one, "VW-ABC234-1").status).toBe("on_floor");
+    const rest = P.withCheckout(one, null, "Luis", "2026-12-30T14:00:00Z");
+    expect([rest.status, P.takers(rest), rest.checkedOutAt]).toEqual(["checked_out", "Luis, Dana", "2026-12-30T14:00:00Z"]);
+  });
+  it("moves one piece without the others", () => {
+    const m = P.withMove(pkg, 3, "Conex 1", "2026-12-30T13:00:00Z");
+    expect(P.places(m)).toEqual(["Warehouse", "Conex 1"]);
+    expect(m.lastLocation).toBe("Warehouse");
+    expect(P.withMove(m, null, "Metal shop", "2026-12-30T14:00:00Z").lastLocation).toBe("Metal shop");
+  });
+  it("numbers the labels, and leaves the count off boxes from before", () => {
+    expect(labelsFor(pkg).map((l) => [l.code, l.piece?.n, l.piece?.of])).toEqual([["VW-ABC234-1", 1, 3], ["VW-ABC234-2", 2, 3], ["VW-ABC234-3", 3, 3]]);
+    expect(labelsFor({ ...pkg, pieceCount: 1, pieces: [] })).toMatchObject([{ code: "VW-ABC234", piece: { n: 1, of: 1 } }]);
+    expect(labelsFor({ ...pkg, pieceCount: null, pieces: [] })[0].piece).toBeNull();
+  });
+  it("round-trips through a backup", () => {
+    const out = P.withCheckout(pkg, 2, "Dana", at);
+    expect(recordToRow(out)).toMatchObject({ piece_count: 3 });
+    expect(piecesToRows(out.code, out).map((r) => [r.n, r.status, r.checked_out_to])).toEqual([[1, "on_floor", null], [2, "checked_out", "Dana"], [3, "on_floor", null]]);
+    expect(recordToRow({ code: "VW-AAAAAA", jobName: "J" })).toMatchObject({ piece_count: null });
+  });
+  it("prints each label its own number of times", async () => {
+    const { labelPdf, toBits } = await import("@/lib/labelPdf");
+    const px = new Uint8ClampedArray(10 * 2 * 4).fill(255);
+    px.fill(0, 0, 3);
+    const bits = toBits(px, 10, 2);
+    expect([...bits]).toEqual([0x7f, 0xc0, 0xff, 0xc0]);
+    const l = { width: 10, height: 2, bits };
+    const text = await (await labelPdf([l, l, l], [1, 3, 0])).text();
+    expect(text).toContain("/Count 4");
+    expect(text.match(/\/Type \/Page /g)).toHaveLength(4);
   });
 });

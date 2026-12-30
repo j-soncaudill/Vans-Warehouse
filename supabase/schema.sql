@@ -15,6 +15,7 @@ begin;
 
 -- ---------------------------------------------------------------- tables
 
+drop table if exists public.package_pieces cascade;
 drop table if exists public.package_moves cascade;
 drop table if exists public.returns cascade;
 drop table if exists public.packages cascade;

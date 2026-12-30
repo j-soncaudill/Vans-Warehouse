@@ -8,7 +8,8 @@ import { Button, Overlay, cx, errorText, toast } from "@/components/ui";
 import { badgePayload, badgeToken, isBadgeScan, listEmployees, refreshBadgeCache, whoseBadge, type Employee } from "@/lib/badges";
 import { RETURN_TYPES, pickCode, returnTypeInfo, type ReturnType } from "@/lib/codes";
 import { notifyChanged } from "@/lib/live";
-import { checkOut, getPackage, listPackages, returnToFloor, type Pkg } from "@/lib/packages";
+import { ScanThePiece, checkOut, getPackage, listPackages, returnToFloor, type Pkg } from "@/lib/packages";
+import { isMulti, pieceCode, piecesHere, stateOf } from "@/lib/pieces";
 import { unlock } from "@/lib/pin";
 import { startReturn, type Ret } from "@/lib/returns";
 import { STATION_IDLE_MIN, STATION_IDLE_MS, beep, setStationMode } from "@/lib/station";
@@ -125,12 +126,16 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
       const code = pickCode(raw);
       if (!code) return say("bad", "That code didn't read", "Try scanning it again.");
       try {
-        const pkg = await checkOut(code, person.name);
+        const pkg = await checkOut(code, person.name, true);
         notifyChanged();
         bump(1);
-        say("ok", pkg.jobName || code, "checked out to you", code);
-      } catch {
-        const now = await getPackage(code).catch(() => undefined);
+        const { n } = stateOf(pkg, code);
+        const left = piecesHere(pkg).length;
+        say("ok", pkg.jobName || code, n === null ? "checked out to you" : `${n} of ${pkg.pieces.length} · checked out to you · ${left ? `${left} still here` : "that's all of them"}`, code);
+      } catch (err) {
+        if (err instanceof ScanThePiece) return say("bad", "Old label", `${err.pkg.jobName} is ${err.pkg.pieces.length} pieces now. Scan the numbered label on this box. Nothing changed.`, code);
+        const entry = await getPackage(code).catch(() => undefined);
+        const now = entry && { jobName: entry.jobName, ...stateOf(entry, code) };
         if (now === null) say("bad", "Not in Floorcast", "Receive it first. Nothing changed.", code);
         else if (now?.status === "checked_out" && now.checkedOutTo === person.name) say("warn", now.jobName, "already checked out to you", code);
         else if (now?.status === "checked_out")
@@ -786,11 +791,14 @@ function DemoScans({ onScan, signedIn }: { onScan: (raw: string) => void; signed
             {p.name}'s badge
           </button>
         ))}
-        {boxes.slice(0, 4).map((b) => (
-          <button key={b.code} type="button" onClick={() => onScan(b.code)} className="vw-press rounded-[8px] border border-line bg-panel px-2.5 py-1.5 text-[12px] text-dim">
-            {b.jobName.replace(/^Example: /, "")}
-          </button>
-        ))}
+        {boxes
+          .slice(0, 4)
+          .flatMap((b) => (isMulti(b) ? b.pieces.slice(0, 3).map((x) => ({ code: pieceCode(b.code, x.n), name: `${b.jobName} ${x.n}/${b.pieces.length}` })) : [{ code: b.code, name: b.jobName }]))
+          .map((b) => (
+            <button key={b.code} type="button" onClick={() => onScan(b.code)} className="vw-press rounded-[8px] border border-line bg-panel px-2.5 py-1.5 text-[12px] text-dim">
+              {b.name.replace(/^Example: /, "")}
+            </button>
+          ))}
       </div>
     </div>
   );

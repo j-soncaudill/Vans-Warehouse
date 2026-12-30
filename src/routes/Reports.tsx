@@ -1,12 +1,13 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { Link } from "@tanstack/react-router";
 import { ShieldCheck } from "lucide-react";
-import { LegacyChip } from "@/components/Package";
+import { LegacyChip, PiecesChip } from "@/components/Package";
 import { PageTitle } from "@/components/Shell";
 import { Button, cx } from "@/components/ui";
 import { returnTypeInfo } from "@/lib/codes";
 import { useLiveQuery } from "@/lib/live";
 import { listPackages, type Pkg } from "@/lib/packages";
+import { boxesHere, boxesOut, isMulti, lastOutAt, places, takers } from "@/lib/pieces";
 import { listReturns } from "@/lib/returns";
 import { useIsAdmin } from "@/lib/role";
 import { ago, receivedText } from "@/lib/time";
@@ -19,7 +20,7 @@ export function groupByJob(pkgs: Pkg[]): Array<{ job: string; boxes: Pkg[] }> {
   const map = new Map<string, Pkg[]>();
   for (const p of pkgs) map.set(p.jobName, [...(map.get(p.jobName) ?? []), p]);
   return [...map.entries()]
-    .map(([job, boxes]) => ({ job, boxes: boxes.sort((a, b) => Date.parse(a.checkedOutAt ?? "") - Date.parse(b.checkedOutAt ?? "")) }))
+    .map(([job, boxes]) => ({ job, boxes: boxes.sort((a, b) => Date.parse(lastOutAt(a) ?? "") - Date.parse(lastOutAt(b) ?? "")) }))
     .sort((a, b) => b.boxes.length - a.boxes.length || a.job.localeCompare(b.job));
 }
 
@@ -60,7 +61,7 @@ export function ReportsPage() {
         .sort((a, b) => Number(a.arrivalUnknown) - Number(b.arrivalUnknown) || Date.parse(a.receivedAt) - Date.parse(b.receivedAt)),
     [pkgs],
   );
-  const groups = useMemo(() => groupByJob(pkgs.filter((p) => p.status === "checked_out")), [pkgs]);
+  const groups = useMemo(() => groupByJob(pkgs.filter((p) => boxesOut(p) > 0)), [pkgs]);
   const oldReturns = useMemo(
     () => rets.filter((r) => daysSince(r.createdAt, now) >= returnDays).sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt)),
     [rets, returnDays, now],
@@ -90,7 +91,7 @@ export function ReportsPage() {
 
       {data ? (
         <>
-          <Section title="Longest on the floor" note={`${floor.length} on the floor`}>
+          <Section title="Longest on the floor" note={`${floor.reduce((n, p) => n + boxesHere(p), 0)} on the floor`}>
             {floor.length === 0 ? <p className="text-[14px] text-dim">The floor is empty.</p> : null}
             <ul className="m-0 flex list-none flex-col p-0">
               {(allFloor ? floor : floor.slice(0, LIMIT)).map((p) => {
@@ -110,7 +111,8 @@ export function ReportsPage() {
                         <span className="truncate font-sans text-[16px] font-semibold text-white">{p.jobName}</span>
                         <span className="flex flex-wrap items-center gap-x-2 text-[12px] text-dim">
                           <span className="code text-cyan">{p.code}</span>
-                          {p.lastLocation ? <span>{p.lastLocation.toLowerCase()}</span> : null}
+                          <PiecesChip pkg={p} />
+                          {p.lastLocation ? <span>{places(p).join(" + ").toLowerCase()}</span> : null}
                           {p.legacy ? (
                             <>
                               <LegacyChip /> <span>{receivedText(p)}</span>
@@ -130,14 +132,14 @@ export function ReportsPage() {
             ) : null}
           </Section>
 
-          <Section title="Checked out, by job" note={`${groups.reduce((n, g) => n + g.boxes.length, 0)} out`}>
+          <Section title="Checked out, by job" note={`${groups.reduce((n, g) => n + g.boxes.reduce((m, p) => m + boxesOut(p), 0), 0)} out`}>
             {groups.length === 0 ? <p className="text-[14px] text-dim">Nothing is checked out.</p> : null}
             {groups.map((g) => (
               <div key={g.job} className="rounded-[12px] border border-line bg-panel px-3.5 py-2.5">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="truncate font-sans text-[16px] font-semibold text-white">{g.job}</span>
                   <span className="shrink-0 text-[13px] text-cyan tabular-nums">
-                    {g.boxes.length} {g.boxes.length === 1 ? "box" : "boxes"}
+                    {((n) => `${n} ${n === 1 ? "box" : "boxes"}`)(g.boxes.reduce((m, p) => m + boxesOut(p), 0))}
                   </span>
                 </div>
                 <ul className="m-0 mt-1 flex list-none flex-col p-0">
@@ -146,10 +148,11 @@ export function ReportsPage() {
                       <Link to="/p/$code" params={{ code: p.code }} className="flex items-center gap-2 py-1 text-[13px] active:opacity-70">
                         <span className="code text-cyan">{p.code}</span>
                         <span className="min-w-0 flex-1 truncate text-dim">
-                          {p.checkedOutTo ?? "?"}
-                          {p.lastLocation ? ` · from ${p.lastLocation.toLowerCase()}` : ""}
+                          {isMulti(p) ? `${boxesOut(p)} of ${p.pieces.length} · ` : ""}
+                          {takers(p) ?? "?"}
+                          {p.lastLocation && !isMulti(p) ? ` · from ${p.lastLocation.toLowerCase()}` : ""}
                         </span>
-                        <span className="shrink-0 text-faint">{ago(p.checkedOutAt)}</span>
+                        <span className="shrink-0 text-faint">{ago(lastOutAt(p))}</span>
                       </Link>
                     </li>
                   ))}

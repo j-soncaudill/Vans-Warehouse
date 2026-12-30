@@ -4,7 +4,7 @@ import { ClipboardList } from "lucide-react";
 import { PackageForm } from "@/components/PackageForm";
 import { PhotoField } from "@/components/PhotoField";
 import { Decode, DrawCheck } from "@/components/motion";
-import { StickerButtons, StickerPreview } from "@/components/Sticker";
+import { LabelSet } from "@/components/Sticker";
 import { Button, btn, cx, errorText, toast } from "@/components/ui";
 import { normalizeCode } from "@/lib/codes";
 import { ExceptionLogForm } from "@/routes/ExceptionLog";
@@ -169,10 +169,9 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
             </p>
           </div>
         </div>
-        <p className="mb-3 text-[13px] text-faint">put this sticker on the box</p>
-        <StickerPreview info={pkg} print />
+        <p className="mb-3 text-[13px] text-faint">{pkg.pieces.length > 1 ? `${pkg.pieces.length} pieces, each with its own label` : "put this label on the box"}</p>
+        <LabelSet pkg={pkg} print />
         <div className="mt-4 flex flex-col gap-3">
-          <StickerButtons info={pkg} primary />
           <Button big onClick={reset}>
             Receive another
           </Button>
@@ -242,7 +241,7 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
             <PhotoField draft kind="slip" photo={slip} onChange={setSlip} />
 
             <Button big variant="primary" type="submit" disabled={busy || !values.location.trim()}>
-              {busy ? "Saving…" : "Receive to floor"}
+              {busy ? "Saving…" : values.pieces > 1 ? `Receive ${values.pieces} pieces to floor` : "Receive to floor"}
             </Button>
           </form>
         </>

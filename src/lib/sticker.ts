@@ -2,6 +2,9 @@ import QRCode from "qrcode";
 import { BARCODES_BUCKET, sb } from "@/lib/supabase";
 import vansText from "@/assets/vans-text-white.png";
 import { flames } from "@/lib/badgeArt";
+import { labelPdf, toBits, type LabelPage } from "@/lib/labelPdf";
+import type { Pkg } from "@/lib/packages";
+import { isMulti, pieceCode } from "@/lib/pieces";
 import { monthYear } from "@/lib/time";
 
 const PAPER = "#ffffff";
@@ -16,7 +19,7 @@ export function stickerPath(code: string) {
  * app's Geist Mono. A black rail down the left carries the VANS lettering and
  * the received date. On the right: the job name across the top, a large QR
  * code (about 1¾ in, so a phone reads it from arm's length) with the box code
- * under it, then PO and PM when the box has them, and the Vans flame filling
+ * under it, then "3 of 7", PO and PM when the box has them, and the Vans flame filling
  * the space below. No 1D barcode.
  */
 export type StickerInfo = {
@@ -27,7 +30,15 @@ export type StickerInfo = {
   receivedAt?: string | null;
   legacy?: boolean;
   arrivalUnknown?: boolean;
+  /** "3 of 7". Left off boxes received before piece labels: nobody said how many there are. */
+  piece?: { n: number; of: number } | null;
 };
+
+/** The label for each box of an entry: one, or one per piece, each with its own code. */
+export function labelsFor(p: Pkg): StickerInfo[] {
+  if (isMulti(p)) return p.pieces.map((x) => ({ ...p, code: pieceCode(p.code, x.n), piece: { n: x.n, of: p.pieces.length } }));
+  return [{ ...p, piece: p.pieceCount === 1 ? { n: 1, of: 1 } : null }];
+}
 
 const MONO = "'Geist Mono', ui-monospace, Menlo, Consolas, monospace";
 
@@ -133,6 +144,19 @@ export async function renderSticker(info: StickerInfo): Promise<Blob> {
   const colX = qx + QR + 18;
   const colW = RIGHT - colX;
   let y = qy + 10;
+  if (info.piece) {
+    // The one thing to read from across the aisle: white on black, like the rail.
+    const h = 58;
+    g.fillStyle = INK;
+    g.fillRect(colX, y, colW, h);
+    g.fillStyle = PAPER;
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(fitText(g, `${info.piece.n} of ${info.piece.of}`, 700, 42, 26, colW - 16), colX + colW / 2, y + h / 2 + 2);
+    g.textBaseline = "alphabetic";
+    g.fillStyle = INK;
+    y += h + 16;
+  }
   g.textAlign = "left";
   for (const [label, value] of [
     ["po", info.poNumber],
@@ -221,8 +245,45 @@ export async function printSticker(info: StickerInfo): Promise<void> {
   await printLabel(blob, info.code, LABEL_PAGE);
 }
 
+/** One print file: `copies[i]` of `infos[i]`, each on its own label. */
+export async function labelSetPdf(infos: StickerInfo[], copies: number[], cache?: Map<string, LabelPage>): Promise<Blob> {
+  const pages: LabelPage[] = [];
+  for (const info of infos) {
+    const hit = cache?.get(info.code);
+    if (hit) {
+      pages.push(hit);
+      continue;
+    }
+    const c = await uprightCanvas(await renderSticker(info));
+    const page = { width: c.width, height: c.height, bits: toBits(c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data, c.width, c.height) };
+    cache?.set(info.code, page);
+    pages.push(page);
+  }
+  return labelPdf(pages, copies);
+}
+
+/** Phones: the share sheet (its Print prints every page). Computers: opens to print, or saves. */
+export async function shareLabelSet(pdf: Blob, name: string, kind: "save" | "print"): Promise<"shared" | "downloaded" | "opened" | "cancelled"> {
+  const file = new File([pdf], `${name}-labels.pdf`, { type: "application/pdf" });
+  if (navigator.canShare?.({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: `${name} labels` });
+      return "shared";
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return "cancelled";
+    }
+  }
+  if (kind === "print") {
+    const url = URL.createObjectURL(pdf);
+    window.setTimeout(() => URL.revokeObjectURL(url), 300_000);
+    if (window.open(url, "_blank")) return "opened";
+  }
+  downloadBlob(pdf, file.name);
+  return "downloaded";
+}
+
 /** The landscape label turned 90° clockwise (the rail ends up along the top). */
-async function uprightLabel(blob: Blob): Promise<Blob> {
+async function uprightCanvas(blob: Blob): Promise<HTMLCanvasElement> {
   const bmp = await createImageBitmap(blob);
   const c = document.createElement("canvas");
   c.width = bmp.height;
@@ -233,6 +294,11 @@ async function uprightLabel(blob: Blob): Promise<Blob> {
   g.rotate(Math.PI / 2);
   g.drawImage(bmp, 0, 0);
   bmp.close();
+  return c;
+}
+
+async function uprightLabel(blob: Blob): Promise<Blob> {
+  const c = await uprightCanvas(blob);
   return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not save the sticker."))), "image/png"));
 }
 

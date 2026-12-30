@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { ClipboardList, ListChecks, ScanLine, X } from "lucide-react";
-import { BatchCheckoutSheet } from "@/components/BatchCheckout";
+import { BatchCheckoutSheet, type BatchItem } from "@/components/BatchCheckout";
 import { Scanner } from "@/components/Scanner";
 import { PageTitle } from "@/components/Shell";
 import { Button, btn, cx, errorText, toast } from "@/components/ui";
 import { isPlausibleCode, isReturnCode, normalizeCode } from "@/lib/codes";
 import { useWedgeScanner } from "@/lib/hid";
-import { getPackage, type Pkg } from "@/lib/packages";
+import { getPackage } from "@/lib/packages";
+import { isMulti, stateOf } from "@/lib/pieces";
 
 const finePointer = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: fine)").matches;
 
@@ -36,7 +37,7 @@ export function ScanPage() {
     setBusy(true);
     try {
       const found = await getPackage(c);
-      if (found) await navigate({ to: "/p/$code", params: { code: found.code } });
+      if (found) await navigate({ to: "/p/$code", params: { code: c } }); // a piece's label opens its delivery at that piece
       else {
         toast(`${c} is not in the warehouse. Receive it.`);
         await navigate({ to: "/receive", search: { code: c } });
@@ -113,7 +114,7 @@ type Note = { text: string; tone: "ok" | "warn" };
 /** Scan several stickers in a row (camera or handheld scanner), then check them all out to one person. */
 export function BatchScanPage() {
   const navigate = useNavigate();
-  const [list, setList] = useState<Pkg[]>([]);
+  const [list, setList] = useState<BatchItem[]>([]);
   const [camera, setCamera] = useState(true);
   const [note, setNote] = useState<Note | null>(null);
   const [typed, setTyped] = useState("");
@@ -129,9 +130,12 @@ export function BatchScanPage() {
     try {
       const p = await getPackage(c);
       if (!p) return setNote({ text: `${c} is not in the warehouse.`, tone: "warn" });
-      if (p.status === "checked_out") return setNote({ text: `${p.jobName} is already out to ${p.checkedOutTo ?? "someone"}.`, tone: "warn" });
-      setList((cur) => (cur.some((x) => x.code === p.code) ? cur : [...cur, p]));
-      setNote({ text: `Added ${p.jobName}`, tone: "ok" });
+      if (p.code === c && isMulti(p)) return setNote({ text: `${p.jobName} has ${p.pieces.length} pieces. Scan the label on each one.`, tone: "warn" });
+      const box = stateOf(p, c);
+      const name = box.n === null ? p.jobName : `${p.jobName} · ${box.n} of ${p.pieces.length}`;
+      if (box.status === "checked_out") return setNote({ text: `${name} is already out to ${box.checkedOutTo ?? "someone"}.`, tone: "warn" });
+      setList((cur) => (cur.some((x) => x.code === c) ? cur : [...cur, { code: c, jobName: name }]));
+      setNote({ text: `Added ${name}`, tone: "ok" });
     } catch (err) {
       setNote({ text: errorText(err, "Lookup failed."), tone: "warn" });
     }
