@@ -4,7 +4,7 @@ import vansText from "@/assets/vans-text-white.png";
 import { flames } from "@/lib/badgeArt";
 import { labelPdf, toBits, type LabelPage } from "@/lib/labelPdf";
 import type { Pkg } from "@/lib/packages";
-import { isMulti, pieceCode } from "@/lib/pieces";
+import { isMulti, itemName, pieceCode } from "@/lib/pieces";
 import { monthYear } from "@/lib/time";
 
 const PAPER = "#ffffff";
@@ -17,7 +17,7 @@ export function stickerPath(code: string) {
 /**
  * 4×3 label (1200×900, 300 dpi like the shop's label printer), black and white for the label printer, all in the
  * app's Geist Mono. A black rail down the left carries the VANS lettering and
- * the received date. On the right: the job name across the top, a large QR
+ * the received date. On the right: the job name across the top, the item's name under it if it has one, a large QR
  * code (about 1¾ in, so a phone reads it from arm's length) with the box code
  * under it, then "3 of 7", PO and PM when the box has them, and the Vans flame filling
  * the space below. No 1D barcode.
@@ -32,12 +32,14 @@ export type StickerInfo = {
   arrivalUnknown?: boolean;
   /** "3 of 7". Left off boxes received before piece labels: nobody said how many there are. */
   piece?: { n: number; of: number } | null;
+  /** What's in this box: "Condenser". Blank when it wasn't named. */
+  item?: string | null;
 };
 
 /** The label for each box of an entry: one, or one per piece, each with its own code. */
 export function labelsFor(p: Pkg): StickerInfo[] {
-  if (isMulti(p)) return p.pieces.map((x) => ({ ...p, code: pieceCode(p.code, x.n), piece: { n: x.n, of: p.pieces.length } }));
-  return [{ ...p, piece: p.pieceCount === 1 ? { n: 1, of: 1 } : null }];
+  if (isMulti(p)) return p.pieces.map((x) => ({ ...p, code: pieceCode(p.code, x.n), piece: { n: x.n, of: p.pieces.length }, item: itemName(p, x.n) }));
+  return [{ ...p, piece: p.pieceCount === 1 ? { n: 1, of: 1 } : null, item: itemName(p, null) }];
 }
 
 const MONO = "'Geist Mono', ui-monospace, Menlo, Consolas, monospace";
@@ -127,11 +129,32 @@ export async function renderSticker(info: StickerInfo): Promise<Blob> {
   const job = fitText(g, jobName.trim() || "-", 700, 32, 22, RIGHT - LEFT);
   g.fillText(job, LEFT, 51);
 
+  // ---------------------------------------------------------------- item name
+  // One line, or two for a long one ("2in copper elbow 90, long radius…").
+  let shift = 0;
+  const item = info.item?.trim();
+  if (item) {
+    const width = RIGHT - LEFT;
+    g.font = `700 24px ${MONO}`;
+    if (g.measureText(item).width <= width) {
+      g.fillText(fitText(g, item, 700, 32, 24, width), LEFT, 51 + 38);
+      shift = 38;
+    } else {
+      let cut = item.length;
+      while (cut > 1 && g.measureText(item.slice(0, cut)).width > width) cut -= 1;
+      const space = item.lastIndexOf(" ", cut);
+      if (space > cut / 2) cut = space;
+      g.fillText(item.slice(0, cut).trimEnd(), LEFT, 51 + 31);
+      g.fillText(fitText(g, item.slice(cut).trimStart(), 700, 24, 20, width), LEFT, 51 + 31 + 28);
+      shift = 60;
+    }
+  }
+
   // ---------------------------------------------------------------- QR + code
   // High error correction so a scuffed or creased label still scans.
-  const QR = 262;
+  const QR = shift > 40 ? 254 : 262;
   const qx = LEFT - 10;
-  const qy = 71;
+  const qy = 71 + shift;
   const qr = document.createElement("canvas");
   await QRCode.toCanvas(qr, code, { width: Math.round(QR * K), margin: 2, color: { dark: INK, light: PAPER }, errorCorrectionLevel: "Q" });
   g.imageSmoothingEnabled = false;

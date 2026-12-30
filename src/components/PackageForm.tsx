@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
 import { LocationPicker } from "@/components/LocationPicker";
+import { ItemNames } from "@/components/ItemNames";
 import { JobInput } from "@/components/JobInput";
 import { PmPicker, VendorPicker } from "@/components/VendorPicker";
 import { Field, Stepper, YesNoBlank, cx } from "@/components/ui";
@@ -165,6 +166,9 @@ export function PackageForm({
         <div id="f-pieces" className="flex items-center justify-between gap-3 rounded-[12px] border border-line bg-panel p-2 pl-3.5">
           <span className="text-[13px] leading-snug text-dim">{values.pieces > 1 ? `${values.pieces} labels, one for each` : "1 label"}</span>
           <Stepper big label="pieces" value={values.pieces} min={1} max={MAX_PIECES} onChange={(n) => onChange({ pieces: n })} />
+        </div>
+        <div className="mt-2">
+          <ItemNames count={values.pieces} names={values.pieceNames ?? []} onChange={(pieceNames) => onChange({ pieceNames })} />
         </div>
       </Field>
   ) : null;

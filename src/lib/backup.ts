@@ -3,7 +3,7 @@ import { isPlausibleCode, isReturnCode, normalizeCode } from "@/lib/codes";
 import { listAllMoves } from "@/lib/locations";
 import { COLOR_TAGS } from "@/lib/form";
 import { listPackages, type Pkg } from "@/lib/packages";
-import { MAX_PIECES, isMulti, piecesOut } from "@/lib/pieces";
+import { MAX_PIECES, cleanNames, isMulti, namesOf, piecesOut } from "@/lib/pieces";
 import { dataUrlToBlob, photoFromFile, uploadPhoto } from "@/lib/photo";
 import { labelsFor, renderSticker, stickerPath } from "@/lib/sticker";
 import { listReturns, setReturnPhoto, type Ret } from "@/lib/returns";
@@ -43,6 +43,7 @@ export const CSV_COLUMNS = [
   "arrivalUnknown",
   "pieceCount",
   "piecesOut",
+  "itemNames",
   "stickerFile",
   "photoFile",
   "slipPhotoFile",
@@ -50,6 +51,7 @@ export const CSV_COLUMNS = [
 
 export type BackupRecord = Omit<Pkg, "id" | "barcodePath" | "photoPath" | "thumbPath" | "updatedAt" | "slipPhotoPath" | "slipThumbPath"> & {
   piecesOut: number | null;
+  itemNames: string;
   stickerFile: string | null;
   photoFile: string | null;
   slipPhotoFile: string | null;
@@ -132,6 +134,8 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
       pieceCount: p.pieceCount,
       pieces: p.pieces,
       piecesOut: multi ? piecesOut(p).length : null,
+      pieceNames: p.pieceNames,
+      itemNames: namesOf(p).join("; "),
       stickerFile,
       photoFile,
       slipPhotoFile,
@@ -196,6 +200,7 @@ export function recordToRow(raw: unknown) {
     arrival_unknown: bool(r.legacy) === true && bool(r.arrivalUnknown) === true,
     // Null in backups from before piece labels.
     piece_count: pieceNo(r.pieceCount),
+    piece_names: cleanNames(r.pieceNames, pieceNo(r.pieceCount) ?? 1),
   };
 }
 
@@ -302,7 +307,7 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
       stickerBlob = dataUrlToBlob((item as { barcodePng: string }).barcodePng);
     }
     if (!stickerBlob && !multi)
-      stickerBlob = await renderSticker({ code, jobName: row.job_name, poNumber: row.po_number, pm: row.pm, receivedAt: row.received_at, legacy: row.legacy, arrivalUnknown: row.arrival_unknown, piece: row.piece_count === 1 ? { n: 1, of: 1 } : null }).catch(() => null);
+      stickerBlob = await renderSticker({ code, jobName: row.job_name, poNumber: row.po_number, pm: row.pm, receivedAt: row.received_at, legacy: row.legacy, arrivalUnknown: row.arrival_unknown, piece: row.piece_count === 1 ? { n: 1, of: 1 } : null, item: row.piece_names?.[0] }).catch(() => null);
     if (stickerBlob && !multi) {
       const path = stickerPath(code);
       const up = await sb()

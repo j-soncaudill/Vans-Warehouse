@@ -5,7 +5,7 @@ import { PhotoViewer } from "@/components/PhotoCamera";
 import { cx } from "@/components/ui";
 import { colorHex } from "@/lib/form";
 import type { Pkg } from "@/lib/packages";
-import { isMulti, lastOutAt, piecesHere, piecesOut, places, takers } from "@/lib/pieces";
+import { isMulti, lastOutAt, namesOf, piecesHere, piecesOut, places, takers } from "@/lib/pieces";
 import { photoUrl } from "@/lib/photo";
 import { ago, receivedText } from "@/lib/time";
 
@@ -82,6 +82,7 @@ export function PackageCard({ pkg, select, asOut }: { pkg: Pkg; select?: { on: b
       ? [`taken from ${pkg.lastLocation}`, who ? `by ${who}` : null]
       : [who ? `taken by ${who}` : null]
     : [pkg.vendor?.toLowerCase(), pkg.poNumber ? `po ${pkg.poNumber}` : null];
+  const items = namesOf(pkg, isMulti(pkg) ? (out ? "checked_out" : "on_floor") : undefined);
   const when = out ? ago(lastOutAt(pkg)) : pkg.legacy ? receivedText(pkg) : ago(pkg.receivedAt);
   const hex = colorHex(pkg.colorTag);
   const body = (
@@ -103,6 +104,7 @@ export function PackageCard({ pkg, select, asOut }: { pkg: Pkg; select?: { on: b
               </span>
             ) : null}
           </span>
+          {items.length ? <span className="truncate text-[13px] text-ink">{items.join(", ")}</span> : null}
           {line.some(Boolean) ? <span className="truncate text-[12px] text-dim">{line.filter(Boolean).join(" · ")}</span> : null}
         </span>
   );

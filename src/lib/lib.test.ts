@@ -53,7 +53,7 @@ describe("backup", () => {
         packingSlip: null, quantities: "1\n2", damaged: null, colorTag: null, notes: null, status: "on_floor",
         receivedAt: "2026-01-01T00:00:00Z", checkedOutTo: null, checkedOutAt: null,
       lastLocation: null,
-      locationAt: null, legacy: false, arrivalUnknown: false, pieceCount: null, pieces: [], piecesOut: null, stickerFile: null, photoFile: null, slipPhotoFile: null,
+      locationAt: null, legacy: false, arrivalUnknown: false, pieceCount: null, pieces: [], piecesOut: null, pieceNames: null, itemNames: "", stickerFile: null, photoFile: null, slipPhotoFile: null,
       },
     ]);
     expect(csv).toContain('"A, ""B"""');
@@ -180,6 +180,19 @@ describe("pieces", async () => {
     expect(labelsFor(pkg).map((l) => [l.code, l.piece?.n, l.piece?.of])).toEqual([["VW-ABC234-1", 1, 3], ["VW-ABC234-2", 2, 3], ["VW-ABC234-3", 3, 3]]);
     expect(labelsFor({ ...pkg, pieceCount: 1, pieces: [] })).toMatchObject([{ code: "VW-ABC234", piece: { n: 1, of: 1 } }]);
     expect(labelsFor({ ...pkg, pieceCount: null, pieces: [] })[0].piece).toBeNull();
+  });
+  it("names only the items somebody named", () => {
+    expect(P.cleanNames([" Condenser ", "", '2"  copper elbow 90', "past the count"], 3)).toEqual(["Condenser", null, '2" copper elbow 90']);
+    expect(P.cleanNames(["", " "], 2)).toBeNull();
+    expect(P.cleanNames(undefined, 2)).toBeNull();
+    const named = { ...pkg, pieceNames: ["Elbow", null, "Elbow"] };
+    expect(labelsFor(named).map((l) => l.item)).toEqual(["Elbow", null, "Elbow"]);
+    expect(P.namesOf(named)).toEqual(["Elbow ×2"]);
+    expect(P.pieceTitle(named, 1)).toBe("1 of 3 · Elbow");
+    expect(P.pieceTitle(named, 2)).toBe("2 of 3");
+    expect(P.itemName(named, null)).toBeNull();
+    expect(labelsFor({ ...pkg, pieces: [], pieceCount: 1, pieceNames: ["Pump"] })[0].item).toBe("Pump");
+    expect(recordToRow(named)).toMatchObject({ piece_names: ["Elbow", null, "Elbow"] });
   });
   it("round-trips through a backup", () => {
     const out = P.withCheckout(pkg, 2, "Dana", at);

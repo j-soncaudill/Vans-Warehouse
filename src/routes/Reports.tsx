@@ -7,7 +7,7 @@ import { Button, cx } from "@/components/ui";
 import { returnTypeInfo } from "@/lib/codes";
 import { useLiveQuery } from "@/lib/live";
 import { listPackages, type Pkg } from "@/lib/packages";
-import { boxesHere, boxesOut, isMulti, lastOutAt, places, takers } from "@/lib/pieces";
+import { boxesHere, boxesOut, isMulti, lastOutAt, namesOf, places, takers } from "@/lib/pieces";
 import { listReturns } from "@/lib/returns";
 import { useIsAdmin } from "@/lib/role";
 import { ago, receivedText } from "@/lib/time";
@@ -150,6 +150,7 @@ export function ReportsPage() {
                         <span className="min-w-0 flex-1 truncate text-dim">
                           {isMulti(p) ? `${boxesOut(p)} of ${p.pieces.length} · ` : ""}
                           {takers(p) ?? "?"}
+                          {namesOf(p, isMulti(p) ? "checked_out" : undefined).map((x) => ` · ${x}`).join("")}
                           {p.lastLocation && !isMulti(p) ? ` · from ${p.lastLocation.toLowerCase()}` : ""}
                         </span>
                         <span className="shrink-0 text-faint">{ago(lastOutAt(p))}</span>

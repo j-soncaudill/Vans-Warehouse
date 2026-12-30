@@ -27,7 +27,7 @@ export function StickerPreview({ info, print }: { info: StickerInfo; print?: boo
       alive = false;
       if (made) URL.revokeObjectURL(made);
     };
-  }, [info.code, info.jobName, info.poNumber, info.pm, info.receivedAt, info.legacy, info.arrivalUnknown, info.piece?.n, info.piece?.of]);
+  }, [info.code, info.jobName, info.poNumber, info.pm, info.receivedAt, info.legacy, info.arrivalUnknown, info.piece?.n, info.piece?.of, info.item]);
   return (
     <div className={cx("relative overflow-hidden rounded-[12px] border border-line", print ? "bg-panel" : "bg-white")}>
       {url ? (
@@ -67,7 +67,7 @@ export function LabelSet({ pkg, print, only }: { pkg: Pkg; print?: boolean; only
   const total = picked.reduce((n, l) => n + of(l), 0);
 
   // The print file is made ahead of the tap: phones only open the share sheet right after one.
-  const look = labels.map((l) => [l.code, l.jobName, l.poNumber, l.pm, l.receivedAt, l.legacy, l.arrivalUnknown, l.piece?.of].join("|")).join("\n");
+  const look = labels.map((l) => [l.code, l.jobName, l.poNumber, l.pm, l.receivedAt, l.legacy, l.arrivalUnknown, l.piece?.of, l.item].join("|")).join("\n");
   const cache = useRef({ look: "", pages: new Map<string, LabelPage>() });
   const want = `${look}#${picked.map((l) => `${l.code}x${of(l)}`).join(",")}`;
   const [file, setFile] = useState<{ want: string; pdf: Blob } | null>(null);
@@ -128,6 +128,7 @@ export function LabelSet({ pkg, print, only }: { pkg: Pkg; print?: boolean; only
                   <span className={cx("text-[15px] font-semibold", of(l) ? "text-white" : "text-faint")}>
                     {l.piece?.n} of {l.piece?.of}
                   </span>
+                  {l.item ? <span className="w-full truncate text-[13px] text-dim">{l.item}</span> : null}
                 </button>
                 <Stepper label={`copies of label ${l.piece?.n}`} value={of(l)} min={0} max={MAX_COPIES} onChange={(n) => set(l, n)} />
               </li>

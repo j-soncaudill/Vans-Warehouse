@@ -78,7 +78,7 @@ function makeRow(item: Record<string, unknown>): Row {
     packing_slip_received: null, quantities: null, damaged: null, color_tag: null, notes: null,
     status: "on_floor", received_at: now, checked_out_to: null, checked_out_at: null,
     barcode_path: null, photo_path: null, thumb_path: null, last_location: null, location_at: null,
-    legacy: false, arrival_unknown: false, piece_count: null, slip_photo_path: null, slip_thumb_path: null, created_at: now, updated_at: now,
+    legacy: false, arrival_unknown: false, piece_count: null, piece_names: null, slip_photo_path: null, slip_thumb_path: null, created_at: now, updated_at: now,
     ...item,
   } as unknown as Row;
 }
@@ -344,6 +344,7 @@ export async function seedDemo() {
     rows.push(row);
     if (row.code === "VW-EX9K2R") {
       row.piece_count = 5;
+      row.piece_names = ["Condenser", "Compressor", '2" copper elbow 90', null, null];
       toPieces(row, null);
       const two = pieces.find((x) => x.package_code === row.code && x.n === 2);
       if (two) Object.assign(two, { status: "checked_out", checked_out_to: "Luis", checked_out_at: at(4) });

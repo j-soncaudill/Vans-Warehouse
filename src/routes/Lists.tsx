@@ -20,7 +20,7 @@ async function loadList(status: PkgStatus): Promise<Pkg[]> {
 
 function matches(p: Pkg, q: string) {
   if (!q) return true;
-  return [p.jobName, p.code, p.poNumber, p.vendor, p.pm, p.deliveredBy, p.receivedBy, p.quantities, p.notes, takers(p), p.colorTag, ...places(p), ...(isMulti(p) ? p.pieces.map((x) => pieceCode(p.code, x.n)) : []), p.legacy ? "legacy" : null]
+  return [p.jobName, p.code, p.poNumber, p.vendor, p.pm, p.deliveredBy, p.receivedBy, p.quantities, p.notes, takers(p), p.colorTag, ...places(p), ...(p.pieceNames ?? []), ...(isMulti(p) ? p.pieces.map((x) => pieceCode(p.code, x.n)) : []), p.legacy ? "legacy" : null]
     .filter(Boolean)
     .join(" ")
     .toLowerCase()

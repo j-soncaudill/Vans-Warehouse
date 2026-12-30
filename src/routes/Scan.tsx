@@ -8,7 +8,7 @@ import { Button, btn, cx, errorText, toast } from "@/components/ui";
 import { isPlausibleCode, isReturnCode, normalizeCode } from "@/lib/codes";
 import { useWedgeScanner } from "@/lib/hid";
 import { getPackage } from "@/lib/packages";
-import { isMulti, stateOf } from "@/lib/pieces";
+import { isMulti, itemName, pieceTitle, stateOf } from "@/lib/pieces";
 
 const finePointer = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: fine)").matches;
 
@@ -132,7 +132,7 @@ export function BatchScanPage() {
       if (!p) return setNote({ text: `${c} is not in the warehouse.`, tone: "warn" });
       if (p.code === c && isMulti(p)) return setNote({ text: `${p.jobName} has ${p.pieces.length} pieces. Scan the label on each one.`, tone: "warn" });
       const box = stateOf(p, c);
-      const name = box.n === null ? p.jobName : `${p.jobName} · ${box.n} of ${p.pieces.length}`;
+      const name = [p.jobName, box.n === null ? itemName(p, null) : pieceTitle(p, box.n)].filter(Boolean).join(" · ");
       if (box.status === "checked_out") return setNote({ text: `${name} is already out to ${box.checkedOutTo ?? "someone"}.`, tone: "warn" });
       setList((cur) => (cur.some((x) => x.code === c) ? cur : [...cur, { code: c, jobName: name }]));
       setNote({ text: `Added ${name}`, tone: "ok" });

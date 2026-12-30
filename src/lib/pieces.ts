@@ -17,6 +17,31 @@ export type Piece = {
 };
 
 export const MAX_PIECES = 99;
+export const MAX_NAME = 70;
+
+/** Typed item names → what's saved: one per piece, null where nobody said. Null when none are named. */
+export function cleanNames(names: unknown, count: number): Array<string | null> | null {
+  if (!Array.isArray(names)) return null;
+  const out = Array.from({ length: count }, (_, i) => (typeof names[i] === "string" ? names[i].trim().replace(/\s+/g, " ").slice(0, MAX_NAME) || null : null));
+  return out.some(Boolean) ? out : null;
+}
+
+/** What piece `n` is, if it was named. For a single box n is null. */
+export function itemName(p: Pick<Pkg, "pieces" | "pieceNames">, n: number | null): string | null {
+  if (n === null && (p.pieces?.length ?? 0) > 1) return null;
+  return p.pieceNames?.[(n ?? 1) - 1] ?? null;
+}
+
+/** "3 of 7 · Condenser" */
+export const pieceTitle = (p: Pkg, n: number) => [`${n} of ${p.pieces.length}`, itemName(p, n)].filter(Boolean).join(" · ");
+
+/** Names of the items out (or here), without repeats: ["Condenser", "Elbow ×4"]. */
+export function namesOf(p: Pkg, status?: PkgStatus): string[] {
+  const all = isMulti(p) ? p.pieces.filter((x) => !status || x.status === status).map((x) => itemName(p, x.n)) : [itemName(p, null)];
+  const count = new Map<string, number>();
+  for (const x of all) if (x) count.set(x, (count.get(x) ?? 0) + 1);
+  return [...count].map(([name, n]) => (n > 1 ? `${name} ×${n}` : name));
+}
 
 export function clampPieces(n: unknown): number {
   const v = Math.floor(Number(n));

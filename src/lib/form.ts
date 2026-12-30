@@ -49,6 +49,8 @@ export type FormValues = {
   legacyMonth: string;
   /** Receive only: how many boxes came. Each gets its own label. */
   pieces: number;
+  /** Receive only: what each piece is, in order. "" = not named. */
+  pieceNames: string[];
 };
 
 export function emptyForm(): FormValues {
@@ -68,6 +70,7 @@ export function emptyForm(): FormValues {
     legacy: false,
     legacyMonth: "",
     pieces: 1,
+    pieceNames: [],
   };
 }
 
@@ -99,6 +102,7 @@ export function formFromPkg(pkg: Pkg): FormValues {
     legacy: pkg.legacy,
     legacyMonth: pkg.legacy && !pkg.arrivalUnknown ? pkg.receivedAt.slice(0, 7) : "",
     pieces: pkg.pieceCount ?? 1,
+    pieceNames: (pkg.pieceNames ?? []).map((x) => x ?? ""),
   };
 }
 

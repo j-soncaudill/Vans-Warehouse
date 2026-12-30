@@ -4,7 +4,7 @@ import { idbGet, idbSet } from "@/lib/idb";
 import type { Move } from "@/lib/locations";
 import type { Pkg, PkgStatus } from "@/lib/packages";
 import type { CapturedPhoto } from "@/lib/photo";
-import { clampPieces, findIn, newPieces, parsePiece, withCheckout, withMove } from "@/lib/pieces";
+import { clampPieces, cleanNames, findIn, newPieces, parsePiece, withCheckout, withMove } from "@/lib/pieces";
 import { IS_DEMO } from "@/lib/supabase";
 
 /**
@@ -59,7 +59,7 @@ export const loaded: Promise<void> = (async () => {
   if (IS_DEMO) return;
   const [s, m, o, f] = await Promise.all([idbGet<Pkg[]>(SNAP), idbGet<Record<string, Move[]>>(MOVES), idbGet<Op[]>(OUTBOX), idbGet<FailedOp[]>(FAILED)]);
   // Lists saved before piece labels have no pieces.
-  snapshot = new Map((s ?? []).map((p) => [p.code, { ...p, pieceCount: p.pieceCount ?? null, pieces: p.pieces ?? [] }]));
+  snapshot = new Map((s ?? []).map((p) => [p.code, { ...p, pieceCount: p.pieceCount ?? null, pieces: p.pieces ?? [], pieceNames: p.pieceNames ?? null }]));
   moves = m ?? {};
   outbox = o ?? [];
   failed = f ?? [];
@@ -207,6 +207,7 @@ export function pendingPkg(op: ReceiveOp): Pkg {
     slipPhotoPath: null,
     slipThumbPath: null,
     pieceCount: count,
+    pieceNames: cleanNames(v.pieceNames, count),
     pieces: newPieces(count, v.location.trim() || null, op.at),
   };
 }

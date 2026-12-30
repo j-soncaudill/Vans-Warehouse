@@ -4,7 +4,7 @@ import { cleanLocation, moveRow } from "@/lib/locations";
 import { removePhotoFiles, uploadPhoto, type CapturedPhoto } from "@/lib/photo";
 import { labelsFor, stickerPath, uploadSticker } from "@/lib/sticker";
 import { notifyChanged } from "@/lib/live";
-import { clampPieces, isMulti, parsePiece, places, rollup, stateOf, withCheckout, withMove, type Piece } from "@/lib/pieces";
+import { clampPieces, cleanNames, isMulti, parsePiece, places, rollup, stateOf, withCheckout, withMove, type Piece } from "@/lib/pieces";
 import * as offline from "@/lib/offline";
 import type { CheckoutOp, MoveOp, Op, ReceiveOp } from "@/lib/offline";
 import { BARCODES_BUCKET, PHOTOS_BUCKET, isTableMissing, sb } from "@/lib/supabase";
@@ -43,6 +43,8 @@ export type Pkg = {
   arrivalUnknown: boolean;
   /** How many boxes came. Null = received before piece labels, so nobody said. */
   pieceCount: number | null;
+  /** What each piece is, in order; null where nobody said. */
+  pieceNames: Array<string | null> | null;
   /** One per box, for deliveries of two or more; otherwise empty. */
   pieces: Piece[];
 };
@@ -76,11 +78,12 @@ export type PkgRow = {
   slip_thumb_path?: string | null;
   arrival_unknown?: boolean | null;
   piece_count?: number | null;
+  piece_names?: Array<string | null> | null;
   pieces?: Array<{ n: number; status: string; checked_out_to: string | null; checked_out_at: string | null; last_location: string | null; location_at: string | null }> | null;
 };
 
 const COLUMNS =
-  "id, code, job_name, po_number, vendor, delivered_by, received_by, pm, packing_slip_received, quantities, damaged, color_tag, notes, status, received_at, checked_out_to, checked_out_at, barcode_path, photo_path, thumb_path, last_location, location_at, updated_at, legacy, slip_photo_path, slip_thumb_path, arrival_unknown, piece_count, pieces:package_pieces(n, status, checked_out_to, checked_out_at, last_location, location_at)";
+  "id, code, job_name, po_number, vendor, delivered_by, received_by, pm, packing_slip_received, quantities, damaged, color_tag, notes, status, received_at, checked_out_to, checked_out_at, barcode_path, photo_path, thumb_path, last_location, location_at, updated_at, legacy, slip_photo_path, slip_thumb_path, arrival_unknown, piece_count, piece_names, pieces:package_pieces(n, status, checked_out_to, checked_out_at, last_location, location_at)";
 
 export function mapRow(r: PkgRow): Pkg {
   return rollup({
@@ -112,6 +115,7 @@ export function mapRow(r: PkgRow): Pkg {
     slipThumbPath: r.slip_thumb_path ?? null,
     arrivalUnknown: r.arrival_unknown === true,
     pieceCount: r.piece_count ?? null,
+    pieceNames: r.piece_names ?? null,
     pieces: (r.pieces ?? [])
       .map((x) => ({
         n: Number(x.n),
@@ -297,7 +301,7 @@ async function receiveNow(values: FormValues, code: string, photo: CapturedPhoto
   const when = at ?? new Date().toISOString();
   const { data, error } = await sb()
     .from("packages")
-    .insert({ ...(at && !("received_at" in row) ? { received_at: at } : {}), ...row, code, status: "on_floor", piece_count: clampPieces(values.pieces), last_location: location, location_at: when })
+    .insert({ ...(at && !("received_at" in row) ? { received_at: at } : {}), ...row, code, status: "on_floor", piece_count: clampPieces(values.pieces), piece_names: cleanNames(values.pieceNames, clampPieces(values.pieces)), last_location: location, location_at: when })
     .select(COLUMNS)
     .single();
   if (error) {
@@ -352,12 +356,13 @@ export async function editPackage(code: string, values: FormValues): Promise<Pkg
 }
 
 /**
- * Splits an entry into pieces, or corrects the count. New pieces start where
- * the entry is. The database refuses to drop a piece that's checked out.
+ * Splits an entry into pieces, corrects the count, or names the items. New
+ * pieces start where the entry is. The database refuses to drop a piece that's checked out.
  */
-export async function setPieceCount(code: string, count: number): Promise<Pkg> {
-  const n = clampPieces(count);
-  const pkg = await update(code, { piece_count: n, ...(n > 1 ? { barcode_path: null } : {}) }, "on_floor");
+export async function setPieces(code: string, count: number | null, names: string[]): Promise<Pkg> {
+  // A null count is left alone: nobody has said how many an older entry is.
+  const n = clampPieces(count ?? 1);
+  const pkg = await update(code, { ...(count === null ? {} : { piece_count: n }), piece_names: cleanNames(names, n), ...(n > 1 ? { barcode_path: null } : {}) }, "on_floor");
   if (!pkg) throw new Error("It was checked out or removed. Reload and try again.");
   if (n > 1) {
     await sb().storage.from(BARCODES_BUCKET).remove([stickerPath(code)]).catch(() => undefined);

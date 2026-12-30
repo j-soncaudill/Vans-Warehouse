@@ -9,7 +9,7 @@ import { badgePayload, badgeToken, isBadgeScan, listEmployees, refreshBadgeCache
 import { RETURN_TYPES, pickCode, returnTypeInfo, type ReturnType } from "@/lib/codes";
 import { notifyChanged } from "@/lib/live";
 import { ScanThePiece, checkOut, getPackage, listPackages, returnToFloor, type Pkg } from "@/lib/packages";
-import { isMulti, pieceCode, piecesHere, stateOf } from "@/lib/pieces";
+import { isMulti, itemName, pieceCode, pieceTitle, piecesHere, stateOf } from "@/lib/pieces";
 import { unlock } from "@/lib/pin";
 import { startReturn, type Ret } from "@/lib/returns";
 import { STATION_IDLE_MIN, STATION_IDLE_MS, beep, setStationMode } from "@/lib/station";
@@ -131,11 +131,12 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
         bump(1);
         const { n } = stateOf(pkg, code);
         const left = piecesHere(pkg).length;
-        say("ok", pkg.jobName || code, n === null ? "checked out to you" : `${n} of ${pkg.pieces.length} · checked out to you · ${left ? `${left} still here` : "that's all of them"}`, code);
+        say("ok", pkg.jobName || code, n === null ? [itemName(pkg, null), "checked out to you"].filter(Boolean).join(" · ") : `${pieceTitle(pkg, n)} · checked out to you · ${left ? `${left} still here` : "that's all of them"}`, code);
       } catch (err) {
         if (err instanceof ScanThePiece) return say("bad", "Old label", `${err.pkg.jobName} is ${err.pkg.pieces.length} pieces now. Scan the numbered label on this box. Nothing changed.`, code);
         const entry = await getPackage(code).catch(() => undefined);
-        const now = entry && { jobName: entry.jobName, ...stateOf(entry, code) };
+        const st = entry && stateOf(entry, code);
+        const now = entry && st && { ...st, jobName: [entry.jobName, itemName(entry, st.n)].filter(Boolean).join(" · ") };
         if (now === null) say("bad", "Not in Floorcast", "Receive it first. Nothing changed.", code);
         else if (now?.status === "checked_out" && now.checkedOutTo === person.name) say("warn", now.jobName, "already checked out to you", code);
         else if (now?.status === "checked_out")

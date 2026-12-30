@@ -5,14 +5,15 @@ import { LocationPicker } from "@/components/LocationPicker";
 import { ColorChip, DamageChip, LegacyChip } from "@/components/Package";
 import { PackageForm } from "@/components/PackageForm";
 import { PhotoCamera, PhotoViewer } from "@/components/PhotoCamera";
+import { ItemNames } from "@/components/ItemNames";
 import { LabelSet } from "@/components/Sticker";
 import { BackButton, Button, Confirm, Overlay, Stepper, btn, cx, errorText, toast } from "@/components/ui";
 import { normalizeCode } from "@/lib/codes";
 import { formFromPkg, type FormValues } from "@/lib/form";
 import { notifyChanged, useLiveQuery } from "@/lib/live";
 import { listMoves } from "@/lib/locations";
-import { checkOut, checkOutMany, editPackage, getPackage, movePackage, removePackage, replacePhoto, replaceSlipPhoto, returnToFloor, setPieceCount, type Pkg } from "@/lib/packages";
-import { MAX_PIECES, isMulti, pieceCode, piecesHere, piecesOut, places, stateOf } from "@/lib/pieces";
+import { checkOut, checkOutMany, editPackage, getPackage, movePackage, removePackage, replacePhoto, replaceSlipPhoto, returnToFloor, setPieces, type Pkg } from "@/lib/packages";
+import { MAX_PIECES, cleanNames, isMulti, itemName, pieceCode, pieceTitle, piecesHere, piecesOut, places, stateOf } from "@/lib/pieces";
 import { photoUrl, type CapturedPhoto } from "@/lib/photo";
 import { ago, receivedText, stamp } from "@/lib/time";
 import { useIsAdmin } from "@/lib/role";
@@ -113,14 +114,15 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
   /** The ticked pieces, or with none ticked the whole delivery. */
   async function takeOut(who: string) {
     if (!some) return checkOut(pkg.code, who);
-    const r = await checkOutMany(picked.map((x) => ({ code: pieceCode(pkg.code, x.n), jobName: `piece ${x.n}` })), who);
+    const r = await checkOutMany(picked.map((x) => ({ code: pieceCode(pkg.code, x.n), jobName: [`piece ${x.n}`, itemName(pkg, x.n)].filter(Boolean).join(" ") })), who);
     if (r.skipped.length) throw new Error(r.skipped.map((s) => `${s.jobName}: ${s.reason}`).join(", "));
   }
   async function moveTo(to: string, who: string) {
     if (!some) return movePackage(pkg.code, to, who);
     await Promise.all(picked.filter((x) => x.lastLocation !== to).map((x) => movePackage(pieceCode(pkg.code, x.n), to, who)));
   }
-  const which = some ? `${picked.length === 1 ? "piece" : "pieces"} ${picked.map((x) => x.n).join(", ")} of ${pkg.pieces.length}` : multi ? `all ${here.length} pieces here` : null;
+  const pickedNames = picked.map((x) => itemName(pkg, x.n)).filter(Boolean).join(", ");
+  const which = some ? `${picked.length === 1 ? "piece" : "pieces"} ${picked.map((x) => x.n).join(", ")} of ${pkg.pieces.length}${pickedNames ? ` · ${pickedNames}` : ""}` : multi ? `all ${here.length} pieces here` : itemName(pkg, null);
 
   const back = () => (router.history.length > 1 ? router.history.back() : void navigate({ to: onFloor ? "/" : "/out" }));
 
@@ -210,12 +212,15 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
               const out = x.status === "checked_out";
               const on = !out && ticked.has(x.n);
               const text = (
-                <span className="flex min-w-0 flex-1 items-baseline gap-3">
-                  <span className={cx("shrink-0 font-sans text-[16px] font-semibold tabular-nums", out ? "text-faint" : "text-white")}>
+                <span className="flex min-w-0 flex-1 flex-col">
+                  {itemName(pkg, x.n) ? <span className={cx("font-sans text-[16px] leading-tight font-semibold", out ? "text-faint" : "text-white")}>{itemName(pkg, x.n)}</span> : null}
+                  <span className="flex min-w-0 items-baseline gap-3">
+                  <span className={cx("shrink-0 tabular-nums", itemName(pkg, x.n) ? "text-[13px] text-dim" : cx("font-sans text-[16px] font-semibold", out ? "text-faint" : "text-white"))}>
                     {x.n} of {pkg.pieces.length}
                   </span>
                   <span className={cx("min-w-0 truncate text-[13px]", out ? "text-amber" : "text-dim")}>
                     {out ? `out · ${x.checkedOutTo ?? "?"} · ${ago(x.checkedOutAt)}` : (x.lastLocation ?? "").toLowerCase()}
+                  </span>
                   </span>
                 </span>
               );
@@ -241,7 +246,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                       type="button"
                       role="checkbox"
                       aria-checked={on}
-                      aria-label={`Piece ${x.n} of ${pkg.pieces.length}`}
+                      aria-label={`Piece ${pieceTitle(pkg, x.n)}`}
                       onClick={() =>
                         setTicked((cur) => {
                           const next = new Set(cur);
@@ -350,7 +355,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                     <span className={i === 0 ? "text-white" : "text-ink"}>{m.to}</span>
                   </span>
                   <span className="text-[12px] text-faint">
-                    {m.piece ? <span className="text-cyan">piece {m.piece} · </span> : null}
+                    {m.piece ? <span className="text-cyan">piece {[m.piece, itemName(pkg, m.piece)].filter(Boolean).join(" ")} · </span> : null}
                     {stamp(m.at)}
                     {m.by ? ` · ${m.by}` : ""}
                   </span>
@@ -375,7 +380,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
           ) : null}
           {onFloor ? (
             <Button onClick={() => setSplitting(true)} disabled={busy}>
-              <Boxes className="size-5" /> {multi ? "Change how many pieces" : "Split into pieces"}
+              <Boxes className="size-5" /> {multi ? "Edit pieces and names" : "Split or name pieces"}
             </Button>
           ) : null}
           <Button variant="danger" onClick={() => setConfirmRemove(true)} disabled={busy}>
@@ -423,8 +428,8 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
           pkg={pkg}
           busy={busy}
           onCancel={() => setSplitting(false)}
-          onConfirm={(n) =>
-            void act(() => setPieceCount(pkg.code, n), n > 1 ? `${n} pieces. Print the labels below.` : "One box again.").then((ok) => {
+          onConfirm={(n, names) =>
+            void act(() => setPieces(pkg.code, n, names), "Saved. Print the new labels below.").then((ok) => {
               if (!ok) return;
               setSplitting(false);
               setTicked(new Set());
@@ -478,18 +483,21 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
   );
 }
 
-/** How many boxes this entry really is. Each gets its own numbered label. */
-function SplitSheet({ pkg, busy, onCancel, onConfirm }: { pkg: Pkg; busy: boolean; onCancel: () => void; onConfirm: (n: number) => void }) {
+/** How many boxes this entry really is, and what each one is. Each gets its own numbered label. */
+function SplitSheet({ pkg, busy, onCancel, onConfirm }: { pkg: Pkg; busy: boolean; onCancel: () => void; onConfirm: (n: number | null, names: string[]) => void }) {
   const was = Math.max(1, pkg.pieces.length);
   // Pieces that are out can't be dropped, so the count can't go below the highest one.
   const min = Math.max(1, ...piecesOut(pkg).map((x) => x.n));
-  const [n, setN] = useState(was === 1 ? 2 : was);
+  const [n, setN] = useState(was);
+  const [names, setNames] = useState<string[]>(() => (pkg.pieceNames ?? []).map((x) => x ?? ""));
+  const renamed = JSON.stringify(cleanNames(names, n)) !== JSON.stringify(cleanNames(pkg.pieceNames, was));
+  const changed = n !== was || renamed;
   return (
-    <Overlay title={was === 1 ? "Split into pieces" : "Change how many pieces"} onClose={onCancel} closeLabel="Cancel">
+    <Overlay title={was === 1 ? "Split or name pieces" : "Edit pieces and names"} onClose={onCancel} closeLabel="Cancel">
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (n !== was) onConfirm(n);
+          if (changed) onConfirm(n === was ? pkg.pieceCount : n, names);
         }}
         className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
       >
@@ -501,12 +509,13 @@ function SplitSheet({ pkg, busy, onCancel, onConfirm }: { pkg: Pkg; busy: boolea
         <div className="self-center py-2">
           <Stepper big label="pieces" value={n} min={min} max={MAX_PIECES} onChange={setN} />
         </div>
+        <ItemNames count={n} names={names} onChange={setNames} startOpen />
         <p className="m-0 text-[14px] leading-snug text-dim">
-          {n > 1 ? `You'll get ${n} new labels. Put one on each box, over the old one. Old labels stop working for check-out.` : "It goes back to one box with one label. Print it again after saving."}
+          {!changed ? "" : n === was ? "Print the labels you named again after saving. The old ones still scan." : n > 1 ? `You'll get ${n} new labels. Put one on each box, over the old one. Old labels stop working for check-out.` : "It goes back to one box with one label. Print it again after saving."}
         </p>
         <span className="flex-1" />
-        <Button big variant="primary" type="submit" disabled={busy || n === was}>
-          {busy ? "Saving…" : n > 1 ? `Make it ${n} pieces` : "Make it one box"}
+        <Button big variant="primary" type="submit" disabled={busy || !changed}>
+          {busy ? "Saving…" : n === was ? "Save names" : n > 1 ? `Make it ${n} pieces` : "Make it one box"}
         </Button>
       </form>
     </Overlay>
