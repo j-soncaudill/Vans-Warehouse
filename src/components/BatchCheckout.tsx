@@ -11,7 +11,7 @@ export type BatchItem = Pick<Pkg, "code" | "jobName"> & { boxes?: number };
 
 /** One name, several boxes. Shows what was skipped (already out, removed) instead of overwriting it. */
 export function BatchCheckoutSheet({
-  pkgs,
+  pkgs: chosen,
   onCancel,
   onDone,
 }: {
@@ -19,6 +19,8 @@ export function BatchCheckoutSheet({
   onCancel: () => void;
   onDone: (result: BatchResult) => void;
 }) {
+  // As picked when this opened. The list behind it refreshes, and a box just checked out counts 0 boxes here.
+  const [pkgs] = useState(chosen);
   const [who, setWho] = useState("");
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState(0);

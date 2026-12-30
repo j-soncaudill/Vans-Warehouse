@@ -13,6 +13,19 @@
 
 begin;
 
+-- Stops here if there are real boxes in the database, so running this by
+-- mistake can't erase them. To wipe on purpose, empty public.packages first.
+do $$
+declare has_rows boolean := false;
+begin
+  if to_regclass('public.packages') is not null then
+    execute 'select exists (select 1 from public.packages)' into has_rows;
+  end if;
+  if has_rows then
+    raise exception 'Stopped: this database has boxes in it, and this script erases everything. Nothing was changed.';
+  end if;
+end $$;
+
 -- ---------------------------------------------------------------- tables
 
 drop table if exists public.package_pieces cascade;

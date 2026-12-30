@@ -5,7 +5,7 @@ import type { Move } from "@/lib/locations";
 import type { Pkg, PkgStatus } from "@/lib/packages";
 import type { CapturedPhoto } from "@/lib/photo";
 import { clampPieces, cleanNames, findIn, newPieces, parsePiece, withCheckout, withMove } from "@/lib/pieces";
-import { IS_DEMO } from "@/lib/supabase";
+import { IS_DEMO, watchSignal } from "@/lib/supabase";
 
 /**
  * Offline mode. Two things live on the phone:
@@ -16,12 +16,19 @@ import { IS_DEMO } from "@/lib/supabase";
  */
 
 /** `code` is the label scanned: a whole entry, or one piece of it (VW-ABC123-3). */
-type OpBase = { id: string; at: string; code: string; jobName: string };
+type OpBase = {
+  id: string;
+  at: string;
+  code: string;
+  jobName: string;
+  /** It was sent, but no answer came back: the database may already have it. */
+  unsure?: boolean;
+};
 export type ReceiveOp = OpBase & { kind: "receive"; values: FormValues; existing: boolean; photo: CapturedPhoto | null; slip: CapturedPhoto | null };
 export type MoveOp = OpBase & { kind: "move"; from: string | null; to: string; by: string };
-export type CheckoutOp = OpBase & { kind: "checkout"; who: string };
+export type CheckoutOp = OpBase & { kind: "checkout"; who: string; /** A label scanned at the station: takes one box, never a whole delivery. */ scanned?: boolean };
 export type Op = ReceiveOp | MoveOp | CheckoutOp;
-export type FailedOp = { id: string; at: string; code: string; jobName: string; kind: Op["kind"]; message: string };
+export type FailedOp = { id: string; at: string; code: string; jobName: string; kind: Op["kind"]; message: string; /** Kept when it's worth trying again (a receive, with its photos). */ op?: Op };
 
 const SNAP = "snapshot";
 const MOVES = "moves";
@@ -84,8 +91,15 @@ export const isOffline = () => typeof navigator !== "undefined" && !navigator.on
 /** Supabase hands back "TypeError: Failed to fetch" (Chrome) / "Load failed" (Safari) when there's no signal. */
 export function isNetworkError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : typeof err === "object" && err ? String((err as { message?: unknown }).message ?? "") : String(err ?? "");
-  return isOffline() || /failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(msg);
+  return isOffline() || /failed to fetch|load failed|networkerror|network request failed|fetch failed|timed out\. the signal/i.test(msg);
 }
+
+/** A request just timed out. For the next half minute check-outs are saved on the phone instead of each waiting its turn. */
+let weakUntil = 0;
+export const isWeak = () => Date.now() < weakUntil;
+watchSignal((ok) => {
+  weakUntil = ok ? 0 : Date.now() + 30_000;
+});
 
 /** Remembered so the app opens with no signal once it has opened with signal. */
 export function rememberSchemaReady() {
@@ -228,11 +242,36 @@ export async function enqueue(op: Op) {
 
 export const pendingOps = () => [...outbox].sort((a, b) => a.at.localeCompare(b.at));
 
-export function finish(op: Op, failure?: string) {
+export const pendingCheckout = (code: string) => outbox.find((o): o is CheckoutOp => o.kind === "checkout" && o.code === code);
+
+/** Takes an action back before it's sent. */
+export function drop(id: string) {
+  outbox = outbox.filter((o) => o.id !== id);
+  saveOutbox();
+  changed();
+}
+
+export function markUnsure(id: string) {
+  outbox = outbox.map((o) => (o.id === id ? { ...o, unsure: true } : o));
+  saveOutbox();
+}
+
+/** Puts a failed receive back in line, photos and all. */
+export function retryFailed(id: string) {
+  const op = failed.find((f) => f.id === id)?.op;
+  if (!op) return;
+  failed = failed.filter((f) => f.id !== id);
+  outbox.push(op);
+  saveOutbox();
+  saveFailed();
+  changed();
+}
+
+export function finish(op: Op, failure?: string, keep = false) {
   outbox = outbox.filter((o) => o.id !== op.id);
   saveOutbox();
   if (failure) {
-    failed = [...failed, { id: op.id, at: op.at, code: op.code, jobName: op.jobName, kind: op.kind, message: failure }];
+    failed = [...failed, { id: op.id, at: op.at, code: op.code, jobName: op.jobName, kind: op.kind, message: failure, ...(keep ? { op } : {}) }];
     saveFailed();
   }
   changed();

@@ -129,10 +129,10 @@ export async function removePhotoFiles(code: string, keep: string[] = [], kind: 
 export function storageError(error: { message?: string }): Error {
   const msg = error.message ?? "";
   if (/bucket not found|not found/i.test(msg)) {
-    return new Error("Photo storage is missing. Run supabase/schema.sql in the Supabase SQL Editor.");
+    return new Error("Photo storage is missing in Supabase, so the photo wasn't saved. Everything else is fine.");
   }
   if (/row-level security|unauthorized|403/i.test(msg)) {
-    return new Error("Storage refused the upload. Re-run supabase/schema.sql to restore the storage policies.");
+    return new Error("Photo storage refused the photo, so it wasn't saved. Everything else is fine.");
   }
   return new Error(msg || "Upload failed.");
 }
@@ -159,10 +159,11 @@ export function dataUrlToBlob(dataUrl: string): Blob | null {
   return new Blob([bytes], { type: m[1] });
 }
 
-const draftKey = (kind: PhotoKind) => (kind === "slip" ? `${DRAFT_KEY}.slip` : DRAFT_KEY);
+/** `scope`: which form it belongs to, so two half-done receives never share a photo. */
+const draftKey = (kind: PhotoKind, scope: string) => DRAFT_KEY + scope + (kind === "slip" ? ".slip" : "");
 
-export async function savePhotoDraft(photo: CapturedPhoto | null, kind: PhotoKind = "box") {
-  const DRAFT = draftKey(kind);
+export async function savePhotoDraft(photo: CapturedPhoto | null, kind: PhotoKind = "box", scope = "") {
+  const DRAFT = draftKey(kind, scope);
   try {
     if (!photo) return sessionStorage.removeItem(DRAFT);
     const value = JSON.stringify({ full: await blobToDataUrl(photo.full), thumb: await blobToDataUrl(photo.thumb) });
@@ -172,9 +173,9 @@ export async function savePhotoDraft(photo: CapturedPhoto | null, kind: PhotoKin
   }
 }
 
-export function loadPhotoDraft(kind: PhotoKind = "box"): CapturedPhoto | null {
+export function loadPhotoDraft(kind: PhotoKind = "box", scope = ""): CapturedPhoto | null {
   try {
-    const raw = sessionStorage.getItem(draftKey(kind));
+    const raw = sessionStorage.getItem(draftKey(kind, scope));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { full?: string; thumb?: string };
     const full = parsed.full ? dataUrlToBlob(parsed.full) : null;

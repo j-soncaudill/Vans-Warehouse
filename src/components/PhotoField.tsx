@@ -12,13 +12,14 @@ export function PhotoField({
   kind,
   photo,
   onChange,
-  draft = false,
+  draft,
   label,
 }: {
   kind: PhotoKind;
   photo: CapturedPhoto | null;
   onChange: (p: CapturedPhoto | null) => void;
-  draft?: boolean;
+  /** Which form's draft it is ("" for a normal delivery). */
+  draft?: string;
   label?: string;
 }) {
   const [camera, setCamera] = useState(false);
@@ -32,7 +33,7 @@ export function PhotoField({
   }, [photo]);
   const set = (p: CapturedPhoto | null) => {
     onChange(p);
-    if (draft) void savePhotoDraft(p, kind);
+    if (draft !== undefined) void savePhotoDraft(p, kind, draft);
   };
   return (
     <section aria-label={slip ? "Packing slip photo" : "Box photo"} className="flex flex-col gap-2.5">

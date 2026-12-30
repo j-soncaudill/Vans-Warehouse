@@ -36,12 +36,17 @@ self.addEventListener("fetch", (event) => {
   event.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);
-      try {
-        const res = await fetch(req);
+      const saved = () => (req.mode === "navigate" ? cache.match("/index.html") : cache.match(req));
+      const net = fetch(req).then((res) => {
         if (res.ok) cache.put(req.mode === "navigate" ? "/index.html" : req, res.clone()).catch(() => undefined);
         return res;
+      });
+      try {
+        // Bars but nothing getting through: after 4 seconds open the saved copy. The download still finishes for next time.
+        const slow = new Promise((r) => setTimeout(r, 4000)).then(saved);
+        return (await Promise.race([net, slow])) || (await net);
       } catch (err) {
-        const hit = req.mode === "navigate" ? await cache.match("/index.html") : await cache.match(req);
+        const hit = await saved();
         if (hit) return hit;
         throw err;
       }

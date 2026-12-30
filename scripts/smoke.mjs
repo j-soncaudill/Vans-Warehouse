@@ -660,6 +660,8 @@ try {
     await expect(page.getByText("1 box checked out, 1 skipped"), "batch result");
     await expect(page.getByText(/already out to Truck 7/), "skip reason");
     await shot("17e-batch-result");
+    await page.waitForTimeout(1200);
+    await expect(page.getByText("1 box checked out, 1 skipped"), "batch result after the list behind it refreshed");
     if (rows.find((x) => x.code === legacyCode)?.checked_out_to !== "Crew 2") throw new Error("batch did not check out the legacy box");
     if (taken.checked_out_to !== "Truck 7") throw new Error("batch overwrote another phone's check out");
     await page.getByRole("dialog").getByRole("button", { name: "Done" }).last().click();
@@ -975,6 +977,57 @@ try {
     await page.reload();
     await expect(page.getByText("Scan your badge"), "station after reload");
     if (await page.getByRole("link", { name: "floor", exact: true }).count()) throw new Error("station shows the app tabs");
+
+    // No signal: scans are kept, say so, can be undone, and send by themselves without leaving station mode.
+    const kept = newRow("packages", { code: "VW-KEPT22", job_name: "Kept Box", last_location: "Warehouse" });
+    const mistake = newRow("packages", { code: "VW-PSTK33", job_name: "Mistake Box", last_location: "Warehouse" });
+    const split = newRow("packages", { code: "VW-SPLT44", job_name: "Split Box", last_location: "Warehouse", piece_count: 1, pieces: [] });
+    rows.push(kept, mistake, split);
+    await page.reload();
+    await expect(page.getByText("Scan your badge"), "station idle again");
+    await page.waitForTimeout(1500); // the list for offline scans loads
+    await scanText(`VW-BADGE:${dana.badge}`);
+    await expect(page.getByText("Hi Dana R."), "signed in");
+    await page.waitForTimeout(2400);
+    await ctx.setOffline(true);
+    await scanText(kept.code);
+    await expect(page.getByText(/saved here until the signal is back/), "says it's saved, not sent");
+    await expect(page.getByText("offline · 1 change waiting to sync"), "station shows what's waiting");
+    await page.waitForTimeout(1500);
+    await shot("23k-station-offline");
+    await scanText(mistake.code);
+    await expect(page.getByText("offline · 2 changes waiting to sync"), "two waiting");
+    await page.waitForTimeout(1500);
+    await page.getByRole("button", { name: "Undo Mistake Box" }).click();
+    await expect(page.getByText("offline · 1 change waiting to sync"), "undo with no signal takes it back");
+    await scanText("VW-NQPE88");
+    await expect(page.getByText("Saved, not confirmed"), "unknown label isn't a green check");
+    await page.waitForTimeout(1800);
+    await scanText(split.code);
+    await page.waitForTimeout(1500);
+    // Meanwhile that box became a delivery of two.
+    const half = (n) => ({ n, status: "on_floor", checked_out_to: null, checked_out_at: null, last_location: "Warehouse", location_at: null });
+    Object.assign(split, { piece_count: 2, pieces: [half(1), half(2)] });
+    await ctx.setOffline(false);
+    await expect(page.getByText("2 changes couldn't sync · tap to see"), "refusals show at the station");
+    await shot("23l-station-refused");
+    if (kept.status !== "checked_out" || kept.checked_out_to !== "Dana R.") throw new Error("station scan never sent");
+    if (mistake.status !== "on_floor") throw new Error("an undone scan went through");
+    if (split.status !== "on_floor") throw new Error("an old label took a whole delivery");
+    if ((await page.getByText("not checked out · tap the red bar to see why").count()) !== 2) throw new Error("refused rows not marked");
+    await page.getByRole("button", { name: /couldn't sync/ }).click();
+    await expect(page.getByText(/^Old label: Split Box is 2 pieces now/), "says why");
+    await page.getByRole("button", { name: "Clear all" }).click();
+    // A return left open doesn't swallow the next person's badge.
+    await page.getByRole("button", { name: "start a return" }).click();
+    await expect(page.getByText("What kind of return?"), "return open");
+    await scanText(`VW-BADGE:${employees.find((e) => e.name === "Rick A.").badge}`);
+    await expect(page.getByText("Hi Rick A."), "the next badge takes over");
+    if (await page.getByText("What kind of return?").count()) throw new Error("return still open under the wrong name");
+    await page.waitForTimeout(2400);
+    await scanText(`VW-BADGE:${employees.find((e) => e.name === "Rick A.").badge}`);
+    await page.locator('[data-hello="out"]').waitFor({ state: "detached", timeout: 5000 });
+
     await page.getByRole("button", { name: "exit" }).click();
     await page.fill("#station-pin", "1");
     await page.getByRole("button", { name: "Exit station" }).click();

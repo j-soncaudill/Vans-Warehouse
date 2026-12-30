@@ -3,12 +3,14 @@ import { Camera, Check, ChevronRight, IdCard, Lock, LogOut, PackageX, TriangleAl
 import { Decode, DrawCheck } from "@/components/motion";
 import { Brand } from "@/components/Shell";
 import { VansMarkFill } from "@/components/VansMark";
+import { OfflineBar } from "@/components/OfflineBar";
 import { Scanner } from "@/components/Scanner";
 import { Button, Overlay, cx, errorText, toast } from "@/components/ui";
 import { badgePayload, badgeToken, isBadgeScan, listEmployees, refreshBadgeCache, whoseBadge, type Employee } from "@/lib/badges";
 import { RETURN_TYPES, pickCode, returnTypeInfo, type ReturnType } from "@/lib/codes";
 import { notifyChanged } from "@/lib/live";
-import { ScanThePiece, checkOut, getPackage, listPackages, returnToFloor, type Pkg } from "@/lib/packages";
+import { isNetworkError, pendingCheckout, pendingOps, useOffline } from "@/lib/offline";
+import { ScanThePiece, checkOut, getPackage, listPackages, undoCheckOut, type Pkg } from "@/lib/packages";
 import { isMulti, itemName, pieceCode, piecesHere, stateOf } from "@/lib/pieces";
 import { unlock } from "@/lib/pin";
 import { startReturn, type Ret } from "@/lib/returns";
@@ -30,6 +32,8 @@ type Line = {
   code?: string;
   undone?: boolean;
   isReturn?: boolean;
+  /** Saved on this scanner with no signal: the waiting action, so its row can turn red if it's refused. */
+  opId?: string;
   /** Bumped when the same box is scanned again, so its row lights up again. */
   pulse?: number;
   /** The row a scan card shrinks into, when it's an existing row. */
@@ -102,7 +106,35 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
     setCount(countRef.current);
   };
 
-  useEffect(() => void refreshBadgeCache(), []);
+  const [checking, setChecking] = useState(false);
+  const { failed, pending } = useOffline();
+
+  // What's needed to keep scanning with no signal: who has which badge, and the list of boxes.
+  useEffect(() => {
+    const refresh = () => {
+      if (!navigator.onLine) return;
+      void refreshBadgeCache();
+      void listPackages("all").catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener("online", refresh);
+    const timer = window.setInterval(refresh, 15 * 60_000);
+    return () => {
+      window.removeEventListener("online", refresh);
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  // Scans saved with no signal, once they're sent: an unconfirmed one went through, or one was refused.
+  useEffect(() => {
+    const settled = (l: Line) => l.opId && l.tone === "warn" && !l.undone && !pendingOps().some((o) => o.id === l.opId) && !failed.some((f) => f.id === l.opId);
+    if (linesRef.current.some(settled)) setLines((ls) => ls.map((l) => (settled(l) ? { ...l, tone: "ok", title: l.code ?? l.title, job: "Checked out", sub: "went through" } : l)));
+    const bad = linesRef.current.filter((l) => l.opId && l.tone !== "bad" && !l.undone && failed.some((f) => f.id === l.opId));
+    if (!bad.length) return;
+    bump(-bad.length);
+    beep("bad");
+    setLines((ls) => ls.map((l) => (bad.some((b) => b.id === l.id) ? { ...l, tone: "bad", ...(l.tone === "warn" ? { title: l.code ?? l.title, job: "Not in Floorcast" } : {}), sub: "not checked out · tap the red bar to see why" } : l)));
+  }, [failed, pending]);
 
   const signOut = useCallback((note?: string) => {
     const p = whoRef.current;
@@ -121,16 +153,24 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
   const handle = useCallback(
     async (raw: string) => {
       lastAt.current = Date.now();
-      if (returningRef.current) return beep("bad");
+      if (returningRef.current) {
+        // A badge always counts: the return screen closes, so the next person's return is never in the last one's name.
+        if (!isBadgeScan(raw)) {
+          beep("bad");
+          return toast("Finish or cancel the return first, then scan.", "error");
+        }
+        returningRef.current = false;
+        setReturning(false);
+      }
       const person = whoRef.current;
-      const say = (tone: Tone, title: string, detail?: string, code?: string, more?: Pick<Line, "job" | "sub">) => {
+      const say = (tone: Tone, title: string, detail?: string, code?: string, more?: Pick<Line, "job" | "sub" | "opId">) => {
         beep(tone);
         const line: Line = { id: ++lineId, tone, title, detail, code, ...more };
         // A box already in this list (scanned twice): show the card, but don't add a second row.
         const dup = code && whoRef.current ? linesRef.current.find((l) => l.code === code && !l.undone && !l.isReturn) : undefined;
         if (dup) setLines((ls) => ls.map((l) => (l.id === dup.id ? { ...l, pulse: (l.pulse ?? 0) + 1 } : l)));
         // Only boxes checked out stay in the list; problems just show their card, which fades.
-        else if (whoRef.current && tone === "ok") setLines((l) => [line, ...l.filter((x) => !(x.undone && x.code === code))].slice(0, 200));
+        else if (whoRef.current && (tone === "ok" || more?.opId)) setLines((l) => [line, ...l.filter((x) => !(x.undone && x.code === code))].slice(0, 200));
         setFlash(dup ? { ...line, target: dup.id } : line);
       };
 
@@ -158,13 +198,17 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
         const pkg = await checkOut(code, person.name, true);
         notifyChanged();
         bump(1);
+        if (pkg.queued && !pkg.queued.known)
+          return say("warn", "Saved, not confirmed", "No signal, and this label isn't on this scanner's list. It gets checked when the signal is back.", code, { job: "Not confirmed yet", sub: code, opId: pkg.queued.id });
         const { title, ...more } = called(pkg, code);
         const left = piecesHere(pkg).length;
         const { n } = stateOf(pkg, code);
+        if (pkg.queued) return say("ok", title, `${more.sub && more.sub !== code ? `${more.sub} · ` : ""}checked out to you · saved here until the signal is back`, code, { ...more, opId: pkg.queued.id });
         say("ok", title, n === null ? "checked out to you" : `${more.sub === code ? "" : `${more.sub} · `}checked out to you · ${left ? `${left} still here` : "that's all of them"}`, code, more);
       } catch (err) {
         if (err instanceof ScanThePiece) return say("bad", "Old label", `${err.pkg.jobName} is ${err.pkg.pieces.length} pieces now. Scan the numbered label on this box. Nothing changed.`, code);
         const entry = await getPackage(code).catch(() => undefined);
+        if (!entry && pendingCheckout(code)) return say("warn", "Already scanned", "It's saved here until the signal is back.", code);
         if (entry === null) return say("bad", "Not in Floorcast", "Receive it first. Nothing changed.", code);
         const st = entry && stateOf(entry, code);
         if (entry && st?.status === "checked_out") {
@@ -187,17 +231,27 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
       const now = Date.now();
       if (recent.current.raw === text && now - recent.current.at < 1500) return;
       recent.current = { raw: text, at: now };
-      chain.current = chain.current.then(() => handle(text)).catch(() => undefined);
+      chain.current = chain.current
+        .then(async () => {
+          // Slow signal: show that the scan registered instead of nothing at all.
+          const slow = window.setTimeout(() => setChecking(true), 600);
+          await handle(text).finally(() => {
+            window.clearTimeout(slow);
+            setChecking(false);
+          });
+        })
+        .catch(() => undefined);
     },
     [handle],
   );
 
   /** A box scanned by mistake goes straight back on the floor. */
   async function undo(line: Line) {
-    if (!line.code || line.undone) return;
+    const person = whoRef.current;
+    if (!line.code || line.undone || !person) return;
     lastAt.current = Date.now();
     try {
-      await returnToFloor(line.code);
+      await undoCheckOut(line.code, person.name);
       notifyChanged();
       bump(-1);
       beep("undo");
@@ -206,7 +260,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
       recent.current = { raw: "", at: 0 };
     } catch (err) {
       beep("bad");
-      toast(errorText(err, "Couldn't undo that. It needs signal."), "error");
+      toast(isNetworkError(err) ? "No signal, so that couldn't be undone. It's still checked out to you." : errorText(err, "Couldn't undo that."), "error");
     }
   }
 
@@ -344,7 +398,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
   // Nobody walks off still signed in: a stretch with no scans signs them out.
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (whoRef.current && !returningRef.current && Date.now() - lastAt.current >= STATION_IDLE_MS) {
+      if (whoRef.current && Date.now() - lastAt.current >= STATION_IDLE_MS) {
         signOut(`No scans for ${STATION_IDLE_MIN} minutes · ${boxes(countRef.current)} checked out`);
       }
     }, 1000);
@@ -382,6 +436,12 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
           <IdCard aria-hidden className="size-3.5 text-cyan" /> check-out station
         </span>
       </header>
+      <OfflineBar large />
+      {checking ? (
+        <p role="status" className="fixed inset-x-4 bottom-[max(env(safe-area-inset-bottom),16px)] z-40 mx-auto max-w-lg rounded-[12px] border border-cyan bg-[#0b1d22] px-4 py-3.5 text-center text-[18px] font-semibold text-white">
+          Checking… slow signal
+        </p>
+      ) : null}
 
       {who ? (
         <main className="mt-6 flex flex-1 flex-col gap-4">
@@ -413,7 +473,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
           ) : (
             <div className="flex flex-col gap-3" aria-label="Scanned this time">
               {byJob(lines).map((g) => {
-                const n = g.lines.filter((l) => !l.undone).length;
+                const n = g.lines.filter((l) => !l.undone && l.tone !== "bad").length;
                 return (
                   <section key={g.key} aria-label={g.job ?? "Returns"} className="overflow-hidden rounded-[14px] border border-cyan/40 bg-cyan/5">
                     <h2 className="m-0 flex items-baseline justify-between gap-3 border-b border-cyan/30 bg-cyan/10 px-3.5 py-2 font-sans">
@@ -435,7 +495,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
                             <p className={cx("font-sans text-[18px] leading-tight font-semibold break-words text-white", l.undone && "line-through")}>{l.title}</p>
                             <p className="mt-0.5 text-[13px] break-words text-dim">{l.undone ? "undone · back on the floor" : (l.sub ?? (l.isReturn ? l.detail : l.code))}</p>
                           </div>
-                          {l.tone === "ok" && !l.undone && !l.isReturn ? (
+                          {l.tone !== "bad" && !l.undone && !l.isReturn ? (
                             <button
                               type="button"
                               onClick={() => void undo(l)}
@@ -501,6 +561,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
       {hello ? <HelloCard key={hello.id} hello={hello} onDone={() => setHello((h) => (h?.id === hello.id ? null : h))} /> : null}
       {returning && who ? (
         <StationReturn
+          key={who.token}
           name={who.name}
           onClose={(ret) => {
             openReturn(false);

@@ -11,6 +11,7 @@ import { useChangeVersion, useRealtime, type LiveStatus } from "@/lib/live";
 import { Decode, Ticker } from "@/components/motion";
 import { isReturnCode } from "@/lib/codes";
 import { getPackage } from "@/lib/packages";
+import { stateOf } from "@/lib/pieces";
 import { DEMO_UI } from "@/lib/supabase";
 
 export function Brand({ large }: { large?: boolean }) {
@@ -74,7 +75,8 @@ export function Shell({ children }: { children: ReactNode }) {
           return;
         }
         const found = await getPackage(code);
-        if (found) await navigate({ to: "/p/$code", params: { code: found.code } });
+        // A piece's label opens with that piece ticked, so keep the code that was scanned.
+        if (found) await navigate({ to: "/p/$code", params: { code: stateOf(found, code).n === null ? found.code : code } });
         else await navigate({ to: "/receive", search: { code } });
       } catch (err) {
         toast(errorText(err, "Lookup failed."), "error");

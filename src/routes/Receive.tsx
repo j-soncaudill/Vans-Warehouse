@@ -16,19 +16,22 @@ import { loadPhotoDraft, savePhotoDraft, type CapturedPhoto } from "@/lib/photo"
 
 const FORM_KEY = "vw.receive.form";
 
-function loadForm(): FormValues {
+/** Each exception has its own half-done form, apart from the normal one, so they never mix. */
+const scopeOf = (dock?: number) => (dock ? `.dock-${dock}` : "");
+
+function loadForm(scope: string): FormValues {
   try {
-    const raw = sessionStorage.getItem(FORM_KEY);
+    const raw = sessionStorage.getItem(FORM_KEY + scope);
     return raw ? { ...emptyForm(), ...(JSON.parse(raw) as Partial<FormValues>) } : emptyForm();
   } catch {
     return emptyForm();
   }
 }
 
-function saveForm(v: FormValues | null) {
+function saveForm(v: FormValues | null, scope: string) {
   try {
-    if (v) sessionStorage.setItem(FORM_KEY, JSON.stringify(v));
-    else sessionStorage.removeItem(FORM_KEY);
+    if (v) sessionStorage.setItem(FORM_KEY + scope, JSON.stringify(v));
+    else sessionStorage.removeItem(FORM_KEY + scope);
   } catch {
     /* ignore */
   }
@@ -40,16 +43,19 @@ function saveForm(v: FormValues | null) {
  */
 export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock?: number; log?: boolean }) {
   const navigate = useNavigate();
-  const [values, setValues] = useState<FormValues>(loadForm);
+  const scope = scopeOf(dock);
+  const [values, setValues] = useState<FormValues>(() => loadForm(scope));
   const [mode, setMode] = useState<"new" | "existing">(incoming ? "existing" : "new");
   const [existing, setExisting] = useState(incoming ? normalizeCode(incoming) : "");
-  const [photo, setPhoto] = useState<CapturedPhoto | null>(() => loadPhotoDraft());
-  const [slip, setSlip] = useState<CapturedPhoto | null>(() => loadPhotoDraft("slip"));
+  const [photo, setPhoto] = useState<CapturedPhoto | null>(() => loadPhotoDraft("box", scope));
+  const [slip, setSlip] = useState<CapturedPhoto | null>(() => loadPhotoDraft("slip", scope));
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<"new" | "log">(log && !dock ? "log" : "new");
   const [done, setDone] = useState<{ pkg: Pkg; warnings: string[] } | null>(null);
   const jobRef = useRef<HTMLDivElement>(null);
   const [fromDock, setFromDock] = useState<DockReceipt | null>(null);
+  // Until the exception is in, saving would leave it on the waiting list.
+  const [dockLoading, setDockLoading] = useState(Boolean(dock));
 
   useEffect(() => {
     if (!dock) return;
@@ -60,9 +66,12 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
         if (!alive) return;
         if (!r || r.status !== "waiting") {
           toast(r ? "That exception was already handled." : "That exception is gone.", "error");
+          saveForm(null, scope);
+          void navigate({ to: "/receive", search: {}, replace: true });
           return;
         }
         setFromDock(r);
+        setDockLoading(false);
         const extra = dockNoteForBox(r);
         setValues((v) =>
           v.notes.includes(extra)
@@ -76,17 +85,21 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
         );
         const { box, slip } = await dockPhotos(r);
         if (!alive) return;
-        if (box) {
+        // A photo retaken here before the page reloaded wins over the original.
+        if (box && !loadPhotoDraft("box", scope)) {
           setPhoto(box);
-          void savePhotoDraft(box);
+          void savePhotoDraft(box, "box", scope);
         }
-        if (slip) {
+        if (slip && !loadPhotoDraft("slip", scope)) {
           setSlip(slip);
-          void savePhotoDraft(slip, "slip");
+          void savePhotoDraft(slip, "slip", scope);
         }
         if (!box || (r.slipPhotoPath && !slip)) toast("Couldn't load the exception photos. Take them again if you need them.", "error");
       } catch (err) {
-        if (alive) toast(errorText(err, "Could not load the exception."), "error");
+        if (alive) {
+          setDockLoading(false);
+          toast(errorText(err, "Could not load the exception."), "error");
+        }
       }
     })();
     return () => {
@@ -101,7 +114,7 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
     }
   }, [incoming]);
 
-  useEffect(() => saveForm(values), [values]);
+  useEffect(() => saveForm(values, scope), [values, scope]);
 
   const patch = (p: Partial<FormValues>) => setValues((v) => ({ ...v, ...p }));
 
@@ -123,16 +136,16 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
     setBusy(true);
     try {
       const result = await receivePackage(values, mode === "existing" ? existing : null, photo, slip);
-      if (fromDock) {
-        await markDockReceived(fromDock.id, result.pkg.code).catch(() =>
+      if (dock) {
+        await markDockReceived(dock, result.pkg.code).catch(() =>
           toast("Saved, but the exception is still listed. Close it from the floor list.", "error"),
         );
         setFromDock(null);
       }
       notifyChanged();
-      saveForm(null);
-      await savePhotoDraft(null);
-      await savePhotoDraft(null, "slip");
+      saveForm(null, scope);
+      await savePhotoDraft(null, "box", scope);
+      await savePhotoDraft(null, "slip", scope);
       setDone(result);
       window.scrollTo(0, 0);
       for (const w of result.warnings) toast(w, "error");
@@ -237,11 +250,11 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
               <PackageForm values={values} onChange={patch} withLocation />
             </div>
 
-            <PhotoField draft kind="box" photo={photo} onChange={setPhoto} />
-            <PhotoField draft kind="slip" photo={slip} onChange={setSlip} />
+            <PhotoField draft={scope} kind="box" photo={photo} onChange={setPhoto} />
+            <PhotoField draft={scope} kind="slip" photo={slip} onChange={setSlip} />
 
-            <Button big variant="primary" type="submit" disabled={busy || !values.location.trim()}>
-              {busy ? "Saving…" : values.pieces > 1 ? `Receive ${values.pieces} pieces to floor` : "Receive to floor"}
+            <Button big variant="primary" type="submit" disabled={busy || dockLoading || !values.location.trim()}>
+              {busy ? "Saving…" : dockLoading ? "Loading the exception…" : values.pieces > 1 ? `Receive ${values.pieces} pieces to floor` : "Receive to floor"}
             </Button>
           </form>
         </>

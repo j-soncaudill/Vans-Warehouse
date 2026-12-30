@@ -129,8 +129,13 @@ export function mapRow(r: PkgRow): Pkg {
   });
 }
 
+/** The database is up but can't answer right now. Nothing is wrong with what was sent, so it's worth sending again. */
+class ServerBusy extends Error {}
+
 function fail(error: { message?: string; code?: string } | null, fallback: string): never {
-  if (isTableMissing(error)) throw new Error("The database is not set up. Run supabase/schema.sql in Supabase.");
+  if (isTableMissing(error)) throw new Error("The database didn't answer the way it should. Nothing was saved. Ask an admin to check Supabase.");
+  // Real refusals carry a code. No code (an error page), or one about connections and overload, passes.
+  if (!offline.isNetworkError(error) && (!error?.code || /^(PGRST00|08|40|53|55|57|58|XX)/.test(error.code))) throw new ServerBusy(error?.message || fallback);
   throw new Error(error?.message || fallback);
 }
 
@@ -215,10 +220,11 @@ export async function getPackage(raw: string): Promise<Pkg | null> {
   }
 }
 
-async function update(code: string, patch: Record<string, unknown>, guard?: PkgStatus, singleOnly = false): Promise<Pkg | null> {
+async function update(code: string, patch: Record<string, unknown>, guard?: PkgStatus, singleOnly = false, heldBy?: string): Promise<Pkg | null> {
   let q = sb().from("packages").update(patch).eq("code", code);
   if (guard) q = q.eq("status", guard);
   if (singleOnly) q = q.or("piece_count.is.null,piece_count.eq.1");
+  if (heldBy) q = q.eq("checked_out_to", heldBy);
   const { data, error } = await q.select(COLUMNS).maybeSingle();
   if (error) fail(error, "Could not save.");
   return data ? settled(mapRow(data as PkgRow)) : null;
@@ -230,9 +236,10 @@ async function settled(pkg: Pkg): Promise<Pkg> {
 }
 
 /** Changes one piece, if it's still in the state expected. False when it isn't (or there's no such piece). */
-async function updatePiece(ref: { parent: string; n: number }, patch: Record<string, unknown>, guard?: PkgStatus): Promise<boolean> {
+async function updatePiece(ref: { parent: string; n: number }, patch: Record<string, unknown>, guard?: PkgStatus, heldBy?: string): Promise<boolean> {
   let q = sb().from("package_pieces").update(patch).eq("package_code", ref.parent).eq("n", ref.n);
   if (guard) q = q.eq("status", guard);
+  if (heldBy) q = q.eq("checked_out_to", heldBy);
   const { data, error } = await q.select("n");
   if (error) fail(error, "Could not save.");
   return (data ?? []).length > 0;
@@ -248,6 +255,12 @@ async function afterPiece(ref: { parent: string; n: number }, local: () => Pkg |
 
 /** A label like VW-ABC123-3 only ever belongs to a delivery that has that piece. */
 const isPieceLabel = (code: string) => /^VW-[A-Z0-9]{6}-\d{1,2}$/.test(code);
+
+/** The piece a label means, unless a supplier's own barcode just happens to end in -3. */
+async function pieceRef(code: string) {
+  const ref = parsePiece(code);
+  return ref && (isPieceLabel(code) || !(await fetchPackage(code))) ? ref : null;
+}
 
 export type ReceiveResult = { pkg: Pkg; warnings: string[]; queued?: boolean };
 
@@ -280,8 +293,8 @@ export async function receivePackage(
     code = mintCode();
     for (let i = 0; i < 8 && (await getPackage(code).catch(() => null)); i += 1) code = mintCode();
   }
-  const queue = async (): Promise<ReceiveResult> => {
-    const op: ReceiveOp = { kind: "receive", id: offline.newOpId(), at: new Date().toISOString(), code, jobName: row.job_name, values: { ...values, location }, existing: !!existingCode, photo, slip };
+  const queue = async (unsure = false): Promise<ReceiveResult> => {
+    const op: ReceiveOp = { unsure, kind: "receive", id: offline.newOpId(), at: new Date().toISOString(), code, jobName: row.job_name, values: { ...values, location }, existing: !!existingCode, photo, slip };
     await offline.enqueue(op);
     return { pkg: offline.pendingPkg(op), warnings: [], queued: true };
   };
@@ -289,7 +302,8 @@ export async function receivePackage(
   try {
     return await receiveNow(values, code, photo, slip);
   } catch (err) {
-    if (offline.isNetworkError(err)) return queue();
+    // It may have saved before the signal went. Syncing checks, and finishes what's left.
+    if (offline.isNetworkError(err)) return queue(true);
     throw err;
   }
 }
@@ -308,34 +322,48 @@ async function receiveNow(values: FormValues, code: string, photo: CapturedPhoto
     if (error.code === "23505") throw new DuplicateCode(code);
     fail(error, "Receive failed.");
   }
-  let pkg = await settled(mapRow(data as PkgRow));
+  return finishReceive(await settled(mapRow(data as PkgRow)), values, photo, slip, at);
+}
+
+/** History, label and photos for an entry that's in. With `resume`, only what isn't there yet. */
+async function finishReceive(pkg: Pkg, values: FormValues, photo: CapturedPhoto | null, slip: CapturedPhoto | null, at?: string, resume = false): Promise<ReceiveResult> {
+  const code = pkg.code;
+  const row = formToRow(values);
+  const location = cleanLocation(values.location)!;
   const warnings: string[] = [];
-  const moved = await sb().from("package_moves").insert({ ...moveRow(code, null, location, row.received_by), ...(at ? { moved_at: at } : {}) });
-  if (moved.error) warnings.push("The location was saved, but its history entry was not.");
+  const logged = resume ? await sb().from("package_moves").select("id").eq("package_code", code).limit(1) : null;
+  if (logged?.error) fail(logged.error, "Could not check the history.");
+  if (!logged?.data?.length) {
+    const moved = await sb().from("package_moves").insert({ ...moveRow(code, null, location, row.received_by), ...(at ? { moved_at: at } : {}) });
+    if (moved.error) warnings.push("The location was saved, but its history entry was not.");
+  }
   const patch: Record<string, unknown> = {};
 
   // Piece labels are drawn when they're needed; only a single box keeps a file.
-  if (!isMulti(pkg)) {
+  if (!isMulti(pkg) && !pkg.barcodePath) {
     const barcodePath = await uploadSticker(labelsFor(pkg)[0]);
     if (barcodePath) patch.barcode_path = barcodePath;
     else warnings.push("Sticker file did not upload. You can still save or print it.");
   }
 
-  if (photo) {
+  // A photo cut off by the signal isn't lost: the whole receive is kept and finished later.
+  if (photo && !pkg.photoPath) {
     try {
       const paths = await uploadPhoto(code, photo);
       patch.photo_path = paths.photoPath;
       patch.thumb_path = paths.thumbPath;
     } catch (err) {
+      if (offline.isNetworkError(err)) throw err;
       warnings.push(err instanceof Error ? err.message : "Photo did not upload.");
     }
   }
-  if (slip) {
+  if (slip && !pkg.slipPhotoPath) {
     try {
       const paths = await uploadPhoto(code, slip, "slip");
       patch.slip_photo_path = paths.photoPath;
       patch.slip_thumb_path = paths.thumbPath;
     } catch (err) {
+      if (offline.isNetworkError(err)) throw err;
       warnings.push(err instanceof Error ? `Packing slip: ${err.message}` : "Packing slip photo did not upload.");
     }
   }
@@ -406,26 +434,33 @@ export class ScanThePiece extends Error {
   }
 }
 
+/** `queued`: saved on this phone, not sent yet. `known` is false when its list doesn't have that code. */
+export type CheckedOut = Pkg & { queued?: { id: string; known: boolean } };
+
 /**
  * `code` is a single box, one piece (VW-ABC123-3), or a whole delivery, which
  * takes every piece still here. With `scanned`, a whole delivery is refused:
  * an old label left on a box must not check out all of them.
  */
-export async function checkOut(code: string, takenBy: string, scanned = false): Promise<Pkg> {
+export async function checkOut(code: string, takenBy: string, scanned = false): Promise<CheckedOut> {
   const who = takenBy.trim().slice(0, 80);
   if (!who) throw new Error("Enter who it was checked out by.");
-  const queue = async () => {
+  const at = new Date().toISOString();
+  const queue = async (unsure = false): Promise<CheckedOut> => {
+    await offline.loaded;
     const cur = offline.cachedGet(code);
     if (cur && scanned && cur.code === code && isMulti(cur)) throw new ScanThePiece(cur);
     if (cur && stateOf(cur, code).status === "checked_out") throw new Error("Already checked out, or removed.");
-    const op: CheckoutOp = { kind: "checkout", id: offline.newOpId(), at: new Date().toISOString(), code, jobName: cur?.jobName ?? code, who };
+    if (offline.pendingCheckout(code)) throw new Error("Already checked out, or removed.");
+    const op: CheckoutOp = { kind: "checkout", id: offline.newOpId(), at, code, jobName: cur?.jobName ?? code, who, scanned, unsure };
     await offline.enqueue(op);
-    return offline.cachedGet(code) ?? ({ ...(cur as Pkg), status: "checked_out", checkedOutTo: who, checkedOutAt: op.at } as Pkg);
+    const now = offline.cachedGet(code) ?? ({ code, jobName: code, pieces: [], pieceNames: null, status: "checked_out", checkedOutTo: who, checkedOutAt: at } as unknown as Pkg);
+    return { ...now, queued: { id: op.id, known: !!cur } };
   };
-  if (offline.isOffline()) return queue();
+  if (offline.isOffline() || offline.isWeak()) return queue();
   try {
-    const patch = { status: "checked_out", checked_out_to: who, checked_out_at: new Date().toISOString() };
-    const ref = parsePiece(code);
+    const patch = { status: "checked_out", checked_out_to: who, checked_out_at: at };
+    const ref = await pieceRef(code);
     if (ref && (await updatePiece(ref, patch, "on_floor"))) {
       return await afterPiece(ref, () => {
         const cur = offline.cachedGet(code);
@@ -438,7 +473,7 @@ export async function checkOut(code: string, takenBy: string, scanned = false): 
     if (now && isMulti(now)) throw new ScanThePiece(now);
     throw new Error("Already checked out, or removed.");
   } catch (err) {
-    if (offline.isNetworkError(err)) return queue();
+    if (offline.isNetworkError(err)) return queue(true);
     throw err;
   }
 }
@@ -505,7 +540,7 @@ async function moveNow(code: string, from: string | null, place: string, who: st
   if (error) {
     if (offline.isNetworkError(error)) throw error;
     if (!(await fetchPackage(target.code))) throw new Error("That package is gone.");
-    throw new Error("The move did not save.");
+    fail(error, "The move did not save.");
   }
   if (n !== null) {
     let pq = sb().from("package_pieces").update({ last_location: place, location_at: when }).eq("package_code", target.code).eq("n", n);
@@ -523,19 +558,46 @@ async function moveNow(code: string, from: string | null, place: string, who: st
   return pkg;
 }
 
-/** Puts a box, one piece, or a whole delivery back. */
-export async function returnToFloor(code: string): Promise<Pkg> {
-  const ref = parsePiece(code);
-  if (ref && (await updatePiece(ref, { status: "on_floor" }, "checked_out"))) return afterPiece(ref, () => offline.cachedGet(code));
-  const pkg = await update(code, { status: "on_floor" }, "checked_out");
-  if (!pkg) throw new Error("Already on the floor, or removed.");
+/** Puts a box, one piece, or a whole delivery back. With `heldBy`, only if that person still has it. */
+export async function returnToFloor(code: string, heldBy?: string): Promise<Pkg> {
+  const ref = await pieceRef(code);
+  if (ref && (await updatePiece(ref, { status: "on_floor" }, "checked_out", heldBy))) return afterPiece(ref, () => offline.cachedGet(code));
+  const pkg = await update(code, { status: "on_floor" }, "checked_out", false, heldBy);
+  if (!pkg) throw new Error(heldBy ? "That one isn't checked out to you any more." : "Already on the floor, or removed.");
   return pkg;
+}
+
+/** Undo at the station. A scan that hasn't been sent is just taken back, so it works with no signal. */
+export async function undoCheckOut(code: string, who: string): Promise<void> {
+  if (syncing && offline.pendingCheckout(code)?.id === syncing) await syncRun;
+  const op = offline.pendingCheckout(code);
+  if (!op) return void (await returnToFloor(code, who));
+  offline.drop(op.id);
+  if (!op.unsure) return;
+  try {
+    // It was sent once without an answer. If it did save, put the box back for real.
+    const now = await fetchByLabel(code);
+    if (now && isOurs(now, op)) await returnToFloor(code, who);
+  } catch (err) {
+    await offline.enqueue(op);
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------ offline sync
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 let syncRun: Promise<number> | null = null;
+/** The action being sent this moment. */
+let syncing: string | null = null;
+
+/** This check-out is already in the database: same person, same instant. Its answer just never arrived. */
+function isOurs(now: Pkg, op: CheckoutOp): boolean {
+  const same = (x: { status: PkgStatus; checkedOutTo: string | null; checkedOutAt: string | null }) =>
+    x.status === "checked_out" && x.checkedOutTo === op.who && !!x.checkedOutAt && Date.parse(x.checkedOutAt) === Date.parse(op.at);
+  const st = stateOf(now, op.code);
+  return st.n === null && isMulti(now) ? now.pieces.some(same) : same(st);
+}
 
 /**
  * Sends everything done offline, oldest first. Another phone's change always wins:
@@ -554,9 +616,12 @@ export function syncOutbox(): Promise<number> {
     offline.setSyncing(true);
     let done = 0;
     let retry = false;
+    const held: string[] = [];
     try {
       for (const op of offline.pendingOps()) {
-        if (!offline.pendingOps().some((o) => o.id === op.id)) continue; // dropped with a failed receive
+        if (!offline.pendingOps().some((o) => o.id === op.id)) continue; // dropped with a failed receive, or undone
+        if (held.some((c) => op.code === c || parsePiece(op.code)?.parent === c)) continue; // waits for the one before it
+        syncing = op.id;
         try {
           const failure = await syncOne(op);
           offline.finish(op, failure ?? undefined);
@@ -564,14 +629,22 @@ export function syncOutbox(): Promise<number> {
           if (!failure) done += 1;
         } catch (err) {
           if (offline.isNetworkError(err)) {
-            // Signal is flaky (or only just came back): try again shortly.
+            // Signal is flaky (or only just came back): try again shortly. It may have got through.
+            offline.markUnsure(op.id);
             retry = true;
             break;
           }
-          offline.finish(op, err instanceof Error ? err.message : "Did not sync.");
+          // The database is having a moment. Keep it, and try again on the next round.
+          if (err instanceof ServerBusy) {
+            offline.markUnsure(op.id);
+            held.push(op.code);
+            continue;
+          }
+          offline.finish(op, err instanceof Error ? err.message : "Did not sync.", op.kind === "receive");
         }
       }
     } finally {
+      syncing = null;
       offline.setSyncing(false);
       syncRun = null;
       notifyChanged();
@@ -592,6 +665,12 @@ async function syncOne(op: Op): Promise<string | null> {
     } catch (err) {
       if (err instanceof DuplicateCode) {
         const other = await fetchPackage(op.code);
+        // Not another box: ours, from the try that got no answer. Finish what's missing.
+        if (other && op.unsure && (!op.existing || other.jobName === op.values.jobName.trim())) {
+          const r = await finishReceive(other, op.values, op.photo, op.slip, op.at, true);
+          offline.rememberOne(op.code, r.pkg);
+          return null;
+        }
         return op.existing
           ? `${op.code} was already received on another phone${other ? ` (${other.jobName})` : ""}.`
           : `${op.code} clashed with a box another phone received. Receive ${op.jobName} again and put the new sticker on it.`;
@@ -600,7 +679,7 @@ async function syncOne(op: Op): Promise<string | null> {
     }
   }
   const now = await fetchByLabel(op.code);
-  if (!now) return `${op.code} was removed before this synced.`;
+  if (!now) return `${op.code} isn't in Floorcast: never received, or removed. Nothing changed.`;
   if (op.kind === "move") {
     const pkg = await moveNow(op.code, op.from, op.to, op.by, op.at);
     offline.rememberOne(pkg.code, pkg);
@@ -608,11 +687,17 @@ async function syncOne(op: Op): Promise<string | null> {
   }
   // Check-out: first to sync wins.
   const st = stateOf(now, op.code);
+  // Theirs already: this one's answer got lost, or they scanned it again once the signal was back.
+  if (isOurs(now, op) || (st.status === "checked_out" && st.checkedOutTo === op.who)) {
+    offline.rememberOne(now.code, now);
+    return null;
+  }
+  if (op.scanned && st.n === null && isMulti(now)) return `Old label: ${now.jobName} is ${now.pieces.length} pieces now, so nothing was checked out to ${op.who}. Scan the numbered label on the box.`;
   if (st.status === "checked_out") return `${op.code} was already checked out to ${st.checkedOutTo ?? "someone"} at ${clock(st.checkedOutAt ?? op.at)}. Yours to ${op.who} wasn't applied.`;
   const patch = { status: "checked_out", checked_out_to: op.who, checked_out_at: op.at };
   const pkg =
     st.n === null
-      ? await update(op.code, patch, "on_floor")
+      ? await update(op.code, patch, "on_floor", op.scanned)
       : (await updatePiece({ parent: now.code, n: st.n }, patch, "on_floor"))
         ? await afterPiece({ parent: now.code, n: st.n }, () => withCheckout(now, st.n, op.who, op.at))
         : null;

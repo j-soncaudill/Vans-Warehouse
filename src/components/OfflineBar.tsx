@@ -1,14 +1,17 @@
 import { useEffect, useState } from "react";
 import { CloudOff, RefreshCw, TriangleAlert } from "lucide-react";
 import { Button, Overlay, cx } from "@/components/ui";
-import { dismissFailed, useOffline } from "@/lib/offline";
+import { dismissFailed, retryFailed, useOffline } from "@/lib/offline";
 import { syncOutbox } from "@/lib/packages";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const KIND = { receive: "Receive", move: "Move", checkout: "Check out" } as const;
 
-/** "offline · 3 waiting to sync", "syncing…", and anything that couldn't sync. Also runs the sync. */
-export function OfflineBar() {
+/**
+ * "offline · 3 waiting to sync", "syncing…", and anything that couldn't sync. Also runs the sync,
+ * so every screen that can save something needs one: the app's shell and the station (`large`).
+ */
+export function OfflineBar({ large = false }: { large?: boolean }) {
   const { online, pending, syncing, failed } = useOffline();
   const [open, setOpen] = useState(false);
 
@@ -30,11 +33,12 @@ export function OfflineBar() {
 
   return (
     <>
-      <div role="status" className="flex flex-col gap-1 px-4 pb-1">
+      <div role="status" className={cx("flex flex-col gap-1", large ? "pt-3" : "px-4 pb-1")}>
         {!online || pending ? (
           <p
             className={cx(
-              "flex items-center gap-2 rounded-[8px] border px-3 py-1.5 text-[12px]",
+              "flex items-center gap-2 rounded-[8px] border px-3",
+              large ? "min-h-11 py-2 text-[15px]" : "py-1.5 text-[12px]",
               online ? "border-cyan/40 bg-cyan/10 text-cyan" : "border-amber/50 bg-amber/10 text-amber",
             )}
           >
@@ -46,7 +50,10 @@ export function OfflineBar() {
           <button
             type="button"
             onClick={() => setOpen(true)}
-            className="vw-press flex items-center gap-2 rounded-[8px] border border-danger/60 bg-[#1c0c0d] px-3 py-1.5 text-left text-[12px] text-danger"
+            className={cx(
+              "vw-press flex items-center gap-2 rounded-[8px] border border-danger/60 bg-[#1c0c0d] px-3 text-left text-danger",
+              large ? "min-h-12 py-2 text-[15px]" : "py-1.5 text-[12px]",
+            )}
           >
             <TriangleAlert aria-hidden className="size-3.5" />
             {failed.length === 1 ? "1 change couldn't sync" : `${failed.length} changes couldn't sync`} · tap to see
@@ -57,7 +64,7 @@ export function OfflineBar() {
       {open ? (
         <Overlay title="Couldn't sync" onClose={() => setOpen(false)} closeLabel="Close">
           <div className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-3 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]">
-            <p className="text-[14px] text-dim">Another phone got there first. Nothing was overwritten.</p>
+            <p className="text-[14px] text-dim">These didn't go through. Nothing was overwritten.</p>
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
               {failed.map((f) => (
                 <li key={f.id} className="rounded-[12px] border border-line bg-panel px-3.5 py-3">
@@ -68,6 +75,18 @@ export function OfflineBar() {
                     <span className="code text-[12px] text-cyan">{f.code}</span>
                   </div>
                   <p className="mt-1 text-[14px] text-ink">{f.message}</p>
+                  {f.op ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        retryFailed(f.id);
+                        void syncOutbox();
+                      }}
+                      className="vw-press mt-2 mr-5 text-[13px] text-cyan underline"
+                    >
+                      Try again
+                    </button>
+                  ) : null}
                   <button type="button" onClick={() => dismissFailed(f.id)} className="vw-press mt-2 text-[13px] text-dim underline">
                     Got it
                   </button>

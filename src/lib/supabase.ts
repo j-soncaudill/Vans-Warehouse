@@ -26,6 +26,44 @@ export function isConfigured(): boolean {
   return Boolean(supabaseUrl() && anonKey());
 }
 
+/** Set by offline.ts: a request got an answer, or gave up waiting for one. */
+let onSignal: (ok: boolean) => void = () => undefined;
+export const watchSignal = (fn: (ok: boolean) => void) => void (onSignal = fn);
+
+/**
+ * Bars showing but nothing getting through: give up instead of waiting forever,
+ * so the app carries on as if there's no signal. The name AbortError stops the
+ * database library from trying (and waiting) again.
+ */
+export async function timedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const url = String(input instanceof Request ? input.url : input);
+  const file = url.includes("/storage/v1/");
+  const wholeList = !/[?&](code|badge|id)=eq\.|[?&]limit=/.test(url) && (init.method ?? "GET") === "GET";
+  const ctl = new AbortController();
+  const stop = () => ctl.abort();
+  if (init.signal?.aborted) stop();
+  init.signal?.addEventListener("abort", stop);
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    stop();
+  }, file ? 45_000 : wholeList ? 20_000 : 8_000);
+  try {
+    const res = await fetch(input, { ...init, signal: ctl.signal });
+    // The answer itself can stall too, so it has to arrive in full within the time.
+    const body = file || res.status === 204 || res.status === 304 ? null : await res.arrayBuffer();
+    onSignal(true);
+    return body ? new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers }) : res;
+  } catch (err) {
+    if (!late) throw err;
+    onSignal(false);
+    throw new DOMException("Request timed out. The signal is weak.", "AbortError");
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener("abort", stop);
+  }
+}
+
 let client: SupabaseClient | null = null;
 
 export function sb(): SupabaseClient {
@@ -33,7 +71,7 @@ export function sb(): SupabaseClient {
   if (!isConfigured()) throw new Error("Supabase is not configured.");
   client = createClient(supabaseUrl(), anonKey(), {
     auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
-    ...(IS_DEMO ? { global: { fetch: demoFetch } } : {}),
+    global: { fetch: IS_DEMO ? demoFetch : timedFetch },
   });
   return client;
 }

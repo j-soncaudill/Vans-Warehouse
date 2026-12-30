@@ -74,6 +74,14 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
   const picked = here.filter((x) => ticked.has(x.n));
   const some = multi && picked.length > 0 && picked.length < here.length;
   const nPicked = picked.length || here.length;
+  // Everything ticked (or the piece whose label was scanned) is out. Say who has it; never fall back to "all".
+  const gone = multi && !picked.length ? pkg.pieces.filter((x) => ticked.has(x.n)) : [];
+  // What the open sheet is about, fixed when it opens. Null = the whole delivery, chosen on purpose.
+  const [picks, setPicks] = useState<number[] | null>(null);
+  const openSheet = (open: (v: boolean) => void) => {
+    setPicks(multi && picked.length ? picked.map((x) => x.n) : null);
+    open(true);
+  };
   const [splitting, setSplitting] = useState(false);
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState<FormValues>(() => formFromPkg(pkg));
@@ -111,18 +119,20 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
     }
   }
 
-  /** The ticked pieces, or with none ticked the whole delivery. */
+  /** The pieces picked when the sheet opened, or with none picked the whole delivery. Someone taking a piece meanwhile never widens it. */
   async function takeOut(who: string) {
-    if (!some) return checkOut(pkg.code, who);
-    const r = await checkOutMany(picked.map((x) => ({ code: pieceCode(pkg.code, x.n), jobName: [`piece ${x.n}`, itemName(pkg, x.n)].filter(Boolean).join(" ") })), who);
+    if (!picks) return checkOut(pkg.code, who);
+    const r = await checkOutMany(picks.map((n) => ({ code: pieceCode(pkg.code, n), jobName: [`piece ${n}`, itemName(pkg, n)].filter(Boolean).join(" ") })), who);
     if (r.skipped.length) throw new Error(r.skipped.map((s) => `${s.jobName}: ${s.reason}`).join(", "));
   }
   async function moveTo(to: string, who: string) {
-    if (!some) return movePackage(pkg.code, to, who);
-    await Promise.all(picked.filter((x) => x.lastLocation !== to).map((x) => movePackage(pieceCode(pkg.code, x.n), to, who)));
+    if (!picks) return movePackage(pkg.code, to, who);
+    const still = here.filter((x) => picks.includes(x.n));
+    if (!still.length) throw new Error("Someone just checked that out. Nothing was moved.");
+    await Promise.all(still.filter((x) => x.lastLocation !== to).map((x) => movePackage(pieceCode(pkg.code, x.n), to, who)));
   }
-  const pickedNames = picked.map((x) => itemName(pkg, x.n)).filter(Boolean).join(", ");
-  const which = some ? `${picked.length === 1 ? "piece" : "pieces"} ${picked.map((x) => x.n).join(", ")} of ${pkg.pieces.length}${pickedNames ? ` · ${pickedNames}` : ""}` : multi ? `all ${here.length} pieces here` : itemName(pkg, null);
+  const pickNames = (picks ?? []).map((n) => itemName(pkg, n)).filter(Boolean).join(", ");
+  const which = picks ? `${picks.length === 1 ? "piece" : "pieces"} ${picks.join(", ")} of ${pkg.pieces.length}${pickNames ? ` · ${pickNames}` : ""}` : multi ? `all ${here.length} pieces here` : itemName(pkg, null);
 
   const back = () => (router.history.length > 1 ? router.history.back() : void navigate({ to: onFloor ? "/" : "/out" }));
 
@@ -185,6 +195,21 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         </div>
       </div>
 
+      {gone.length ? (
+        <section role="status" className="flex flex-col gap-2.5 rounded-[12px] border border-amber/60 bg-amber/10 px-3.5 py-3">
+          {gone.map((x) => (
+            <p key={x.n} className="font-sans text-[18px] leading-tight font-semibold text-white">
+              Piece {x.n}
+              {itemName(pkg, x.n) ? ` · ${itemName(pkg, x.n)}` : ""} is out to {x.checkedOutTo ?? "someone"}
+              <span className="block text-[14px] font-normal text-amber">{ago(x.checkedOutAt)}</span>
+            </p>
+          ))}
+          {here.length ? (
+            <Button onClick={() => setTicked(new Set())}>{here.length === 1 ? "Take the one still here" : `Take from the ${here.length} still here`}</Button>
+          ) : null}
+        </section>
+      ) : null}
+
       <section aria-label="Location" className="flex items-center gap-3 rounded-[12px] border border-line bg-panel px-3.5 py-3">
         <MapPin className="size-5 shrink-0 text-cyan" strokeWidth={2} />
         <div className="flex min-w-0 flex-1 flex-col">
@@ -192,7 +217,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
           <span className="font-sans text-[17px] leading-tight font-semibold text-white">{places(pkg).join(" + ") || "Not set"}</span>
           {pkg.locationAt && places(pkg).length < 2 ? <span className="text-[12px] text-dim">marked {ago(pkg.locationAt)}</span> : null}
         </div>
-        <Button className="w-auto! shrink-0 px-4" disabled={busy} onClick={() => setMoving(true)}>
+        <Button className="w-auto! shrink-0 px-4" disabled={busy || gone.length > 0} onClick={() => openSheet(setMoving)}>
           {some ? `Move ${picked.length}` : "Move"}
         </Button>
       </section>
@@ -225,7 +250,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                 </span>
               );
               return (
-                <li key={x.n} className={cx("border-b border-hair last:border-b-0", on && "bg-cyan/[0.08]")}>
+                <li key={x.n} className={cx("border-b border-hair last:border-b-0", on && "bg-cyan/[0.08]", out && ticked.has(x.n) && "bg-amber/10")}>
                   {out ? (
                     <div className="flex min-h-13 items-center gap-3 py-1.5 pr-2 pl-3.5">
                       {text}
@@ -280,8 +305,8 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         </Button>
       ) : null}
 
-      {onFloor ? (
-        <Button big variant="primary" disabled={busy} onClick={() => setCheckout(true)}>
+      {gone.length ? null : onFloor ? (
+        <Button big variant="primary" disabled={busy} onClick={() => openSheet(setCheckout)}>
           {!multi ? "Check out" : picked.length ? `Check out ${nPicked === 1 ? `piece ${picked[0].n}` : `${nPicked} pieces`}` : `Check out ${here.length === 1 ? "the last piece" : `all ${here.length} here`}`}
         </Button>
       ) : admin ? (
@@ -410,7 +435,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         <MoveSheet
           pkg={pkg}
           which={which}
-          now={some ? [...new Set(picked.map((x) => x.lastLocation ?? "unknown"))] : places(pkg)}
+          now={picks ? [...new Set(pkg.pieces.filter((x) => picks.includes(x.n)).map((x) => x.lastLocation ?? "unknown"))] : places(pkg)}
           busy={busy}
           onCancel={() => setMoving(false)}
           onConfirm={(to, who) =>
