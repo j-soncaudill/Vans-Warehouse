@@ -9,7 +9,7 @@ import { badgePayload, badgeToken, isBadgeScan, listEmployees, refreshBadgeCache
 import { RETURN_TYPES, pickCode, returnTypeInfo, type ReturnType } from "@/lib/codes";
 import { notifyChanged } from "@/lib/live";
 import { ScanThePiece, checkOut, getPackage, listPackages, returnToFloor, type Pkg } from "@/lib/packages";
-import { isMulti, itemName, pieceCode, pieceTitle, piecesHere, stateOf } from "@/lib/pieces";
+import { isMulti, itemName, pieceCode, piecesHere, stateOf } from "@/lib/pieces";
 import { unlock } from "@/lib/pin";
 import { startReturn, type Ret } from "@/lib/returns";
 import { STATION_IDLE_MIN, STATION_IDLE_MS, beep, setStationMode } from "@/lib/station";
@@ -20,7 +20,12 @@ type Tone = "ok" | "bad" | "warn";
 type Line = {
   id: number;
   tone: Tone;
+  /** What was scanned: "Mini split". */
   title: string;
+  /** The job it's for. Rows are grouped under it. */
+  job?: string;
+  /** Under the title in the list: "2 of 3". */
+  sub?: string;
   detail?: string;
   code?: string;
   undone?: boolean;
@@ -35,12 +40,36 @@ type Hello = { id: number; mode: "in" | "out"; name: string; note?: string };
 
 let lineId = 0;
 const boxes = (n: number) => `${n} ${n === 1 ? "box" : "boxes"}`;
+/** What a box is called at the station, and what goes under it. */
+function called(pkg: Pkg, code: string): Pick<Line, "title" | "job" | "sub"> {
+  const { n } = stateOf(pkg, code);
+  const name = itemName(pkg, n);
+  const of = n === null ? null : `${n} of ${pkg.pieces.length}`;
+  const job = pkg.jobName || code;
+  if (name) return { title: name, job, sub: of ?? undefined };
+  // Nobody named it: say which piece, or what the entry says is in the box.
+  return { title: of ? `Piece ${of}` : pkg.quantities?.trim().split("\n")[0].slice(0, 70) || "Box", job, sub: code };
+}
+
+type Group = { key: string; job: string | null; lines: Line[] };
+/** Rows by job, the job scanned last on top. Two deliveries for one job share a group. */
+function byJob(lines: Line[]): Group[] {
+  const groups = new Map<string, Group>();
+  for (const l of lines) {
+    const key = l.isReturn ? "return" : `job:${(l.job ?? "").trim().toLowerCase()}`;
+    const g = groups.get(key);
+    if (g) g.lines.push(l);
+    else groups.set(key, { key, job: l.isReturn ? null : (l.job ?? null), lines: [l] });
+  }
+  return [...groups.values()];
+}
+
 const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 /**
  * The check-out station. Scan your badge (a big "Hi Dana" card), then scan
  * boxes: each one is checked out to you right away, pops up big, then shrinks
- * into the list, where a mistaken scan can be undone. Scanning your badge
+ * into the list under its job, where a mistaken scan can be undone. Scanning your badge
  * again signs you out (a matching "Bye" card); so do 6 minutes with no scans.
  * Works with a scanner that types (Zebra DataWedge, Bluetooth / USB scanners)
  * and with the camera on a phone.
@@ -94,14 +123,14 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
       lastAt.current = Date.now();
       if (returningRef.current) return beep("bad");
       const person = whoRef.current;
-      const say = (tone: Tone, title: string, detail?: string, code?: string) => {
+      const say = (tone: Tone, title: string, detail?: string, code?: string, more?: Pick<Line, "job" | "sub">) => {
         beep(tone);
-        const line: Line = { id: ++lineId, tone, title, detail, code };
+        const line: Line = { id: ++lineId, tone, title, detail, code, ...more };
         // A box already in this list (scanned twice): show the card, but don't add a second row.
         const dup = code && whoRef.current ? linesRef.current.find((l) => l.code === code && !l.undone && !l.isReturn) : undefined;
         if (dup) setLines((ls) => ls.map((l) => (l.id === dup.id ? { ...l, pulse: (l.pulse ?? 0) + 1 } : l)));
         // Only boxes checked out stay in the list; problems just show their card, which fades.
-        else if (whoRef.current && tone === "ok") setLines((l) => [line, ...l].slice(0, 40));
+        else if (whoRef.current && tone === "ok") setLines((l) => [line, ...l.filter((x) => !(x.undone && x.code === code))].slice(0, 200));
         setFlash(dup ? { ...line, target: dup.id } : line);
       };
 
@@ -129,18 +158,20 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
         const pkg = await checkOut(code, person.name, true);
         notifyChanged();
         bump(1);
-        const { n } = stateOf(pkg, code);
+        const { title, ...more } = called(pkg, code);
         const left = piecesHere(pkg).length;
-        say("ok", pkg.jobName || code, n === null ? [itemName(pkg, null), "checked out to you"].filter(Boolean).join(" · ") : `${pieceTitle(pkg, n)} · checked out to you · ${left ? `${left} still here` : "that's all of them"}`, code);
+        const { n } = stateOf(pkg, code);
+        say("ok", title, n === null ? "checked out to you" : `${more.sub === code ? "" : `${more.sub} · `}checked out to you · ${left ? `${left} still here` : "that's all of them"}`, code, more);
       } catch (err) {
         if (err instanceof ScanThePiece) return say("bad", "Old label", `${err.pkg.jobName} is ${err.pkg.pieces.length} pieces now. Scan the numbered label on this box. Nothing changed.`, code);
         const entry = await getPackage(code).catch(() => undefined);
+        if (entry === null) return say("bad", "Not in Floorcast", "Receive it first. Nothing changed.", code);
         const st = entry && stateOf(entry, code);
-        const now = entry && st && { ...st, jobName: [entry.jobName, itemName(entry, st.n)].filter(Boolean).join(" · ") };
-        if (now === null) say("bad", "Not in Floorcast", "Receive it first. Nothing changed.", code);
-        else if (now?.status === "checked_out" && now.checkedOutTo === person.name) say("warn", now.jobName, "already checked out to you", code);
-        else if (now?.status === "checked_out")
-          say("bad", `Already out to ${now.checkedOutTo ?? "someone"}`, `${now.jobName}${now.checkedOutAt ? ` · ${ago(now.checkedOutAt)}` : ""}. Nothing changed.`, code);
+        if (entry && st?.status === "checked_out") {
+          const { title, ...more } = called(entry, code);
+          if (st.checkedOutTo === person.name) say("warn", title, "already checked out to you", code, more);
+          else say("bad", `Already out to ${st.checkedOutTo ?? "someone"}`, `${[title, st.checkedOutAt ? ago(st.checkedOutAt) : null].filter(Boolean).join(" · ")}. Nothing changed.`, code, more);
+        }
         else say("bad", "Didn't save", "Scan it again.", code);
       }
       lastAt.current = Date.now();
@@ -286,7 +317,9 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
     // Pushing right after a Back (with no tap on that step) would make Chrome
     // skip the step Back just landed on, so Back only spends; touches build.
     let lastPush = 0;
-    const arm = () => history.pushState({ ...history.state, station: true }, "");
+    // The browser's own pushState, not the copy the router has put over it: that
+    // one resets the scroll mid-tap, so Undo on a lower row could miss.
+    const arm = () => History.prototype.pushState.call(history, { ...history.state, station: true }, "");
     const onBack = () => {
       lastPush = 0;
     };
@@ -378,43 +411,47 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
               <IdCard aria-hidden className="size-6 text-cyan" /> Point the scanner at a box sticker.
             </div>
           ) : (
-            <ul className="m-0 flex list-none flex-col gap-2 p-0" aria-label="Scanned this time">
-              {lines.map((l) => (
-                <li
-                  key={`${l.id}-${l.pulse ?? 0}`}
-                  data-line={l.id}
-                  className={cx(
-                    "vw-landed flex items-center gap-3 rounded-[12px] border px-3.5 py-3",
-                    l.undone ? "border-line bg-panel opacity-60" : l.tone === "ok" ? "border-cyan/40 bg-cyan/5" : l.tone === "warn" ? "border-amber/50 bg-amber/5" : "border-danger/50 bg-danger/5",
-                  )}
-                >
-                  {l.undone ? (
-                    <Undo2 aria-label="undone" className="size-5 shrink-0 text-dim" />
-                  ) : l.isReturn ? (
-                    <PackageX aria-label="return" className="size-5 shrink-0 text-cyan" />
-                  ) : (
-                    <Mark tone={l.tone} />
-                  )}
-                  <div className="min-w-0 flex-1">
-                    <p className={cx("truncate font-sans text-[17px] leading-tight font-semibold text-white", l.undone && "line-through")}>{l.title}</p>
-                    <p className={cx("truncate text-[13px]", l.undone ? "text-dim" : l.tone === "bad" ? "text-danger" : "text-dim")}>
-                      {l.undone ? "undone · back on the floor" : l.detail}
-                      {l.code ? <span className="code text-faint"> · {l.code}</span> : null}
-                    </p>
-                  </div>
-                  {l.tone === "ok" && !l.undone && !l.isReturn ? (
-                    <button
-                      type="button"
-                      onClick={() => void undo(l)}
-                      aria-label={`Undo ${l.title}`}
-                      className="vw-press flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-panel px-3 text-[13px] text-ink lowercase"
-                    >
-                      <Undo2 aria-hidden className="size-4" /> undo
-                    </button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
+            <div className="flex flex-col gap-3" aria-label="Scanned this time">
+              {byJob(lines).map((g) => {
+                const n = g.lines.filter((l) => !l.undone).length;
+                return (
+                  <section key={g.key} aria-label={g.job ?? "Returns"} className="overflow-hidden rounded-[14px] border border-cyan/40 bg-cyan/5">
+                    <h2 className="m-0 flex items-baseline justify-between gap-3 border-b border-cyan/30 bg-cyan/10 px-3.5 py-2 font-sans">
+                      <span className="min-w-0 text-[15px] leading-tight font-semibold break-words text-cyan">{g.job ?? "Returns"}</span>
+                      <span className="shrink-0 text-[14px] font-semibold text-cyan tabular-nums">{n}</span>
+                    </h2>
+                    <ul className="m-0 flex list-none flex-col p-0">
+                      {g.lines.map((l) => (
+                        <li key={`${l.id}-${l.pulse ?? 0}`} data-line={l.id} className={cx("vw-landed flex items-center gap-2.5 border-b border-hair py-2.5 pr-2.5 pl-3.5 last:border-b-0", l.undone && "opacity-60")}>
+                          {l.undone ? (
+                            <Undo2 aria-label="undone" className="size-5 shrink-0 text-dim" />
+                          ) : l.isReturn ? (
+                            <PackageX aria-label="return" className="size-5 shrink-0 text-cyan" />
+                          ) : (
+                            <Mark tone={l.tone} />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            {/* The item is what people check, so it wraps instead of trailing off. */}
+                            <p className={cx("font-sans text-[18px] leading-tight font-semibold break-words text-white", l.undone && "line-through")}>{l.title}</p>
+                            <p className="mt-0.5 text-[13px] break-words text-dim">{l.undone ? "undone · back on the floor" : (l.sub ?? (l.isReturn ? l.detail : l.code))}</p>
+                          </div>
+                          {l.tone === "ok" && !l.undone && !l.isReturn ? (
+                            <button
+                              type="button"
+                              onClick={() => void undo(l)}
+                              aria-label={`Undo ${[l.job, l.title, l.sub].filter(Boolean).join(" ")}`}
+                              className="vw-press flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-panel px-2.5 text-[13px] text-ink lowercase"
+                            >
+                              <Undo2 aria-hidden className="size-4" /> undo
+                            </button>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                );
+              })}
+            </div>
           )}
 
           <div className="mt-auto flex flex-col gap-2 pt-4">
@@ -469,7 +506,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
             openReturn(false);
             if (ret) {
               const line: Line = { id: ++lineId, tone: "ok", title: `Return ${ret.code}`, detail: returnTypeInfo(ret.type).label.toLowerCase(), isReturn: true };
-              setLines((l) => [line, ...l].slice(0, 40));
+              setLines((l) => [line, ...l].slice(0, 200));
             }
           }}
         />
@@ -593,6 +630,7 @@ function ScanFlash({ line, onDone }: { line: Line; onDone: () => void }) {
         )}
       >
         <Mark tone={line.tone} big />
+        {line.job ? <p className="font-sans text-[18px] leading-tight font-semibold break-words text-cyan">{line.job}</p> : null}
         <p className="font-sans text-[clamp(28px,8vw,44px)] leading-[1.05] font-bold tracking-[-0.02em] break-words text-white">{line.title}</p>
         {line.detail ? <p className={cx("text-[17px]", line.tone === "bad" ? "text-danger" : "text-ink")}>{line.detail}</p> : null}
         {line.code ? <p className="code text-[14px] text-dim">{line.code}</p> : null}
