@@ -9,22 +9,14 @@ import { Button, btn, cx } from "@/components/ui";
 import { COLOR_HEX, COLOR_TAGS } from "@/lib/form";
 import { useLiveQuery } from "@/lib/live";
 import { listPackages, type Pkg, type PkgStatus } from "@/lib/packages";
-import { boxesHere, isMulti, lastOutAt, pieceCode, piecesOut, places, takers } from "@/lib/pieces";
+import { boxesHere, lastOutAt, piecesOut, places } from "@/lib/pieces";
+import { matches } from "@/lib/search";
 
 /** The out list also has deliveries still partly on the floor: some of their pieces are out. */
 async function loadList(status: PkgStatus): Promise<Pkg[]> {
   if (status === "on_floor") return listPackages(status);
   const [out, floor] = await Promise.all([listPackages("checked_out"), listPackages("on_floor")]);
   return [...out, ...floor.filter((p) => piecesOut(p).length > 0)].sort((a, b) => (lastOutAt(b) ?? "").localeCompare(lastOutAt(a) ?? ""));
-}
-
-function matches(p: Pkg, q: string) {
-  if (!q) return true;
-  return [p.jobName, p.code, p.poNumber, p.vendor, p.pm, p.deliveredBy, p.receivedBy, p.quantities, p.notes, takers(p), p.colorTag, ...places(p), ...(p.pieceNames ?? []), ...(isMulti(p) ? p.pieces.map((x) => pieceCode(p.code, x.n)) : []), p.legacy ? "legacy" : null]
-    .filter(Boolean)
-    .join(" ")
-    .toLowerCase()
-    .includes(q);
 }
 
 const LEGACY_OPEN = "vw.legacyOpen";
@@ -47,7 +39,7 @@ function PackageList({ status }: { status: PkgStatus }) {
   const [legacyOnly, setLegacyOnly] = useState(false);
   // Batch check-out: tick boxes on the floor list, then check them all out at once.
   const [picked, setPicked] = useState<Set<string> | null>(null);
-  const [batch, setBatch] = useState(false);
+  const [batch, setBatch] = useState<"out" | "move" | null>(null);
   const toggle = (code: string) =>
     setPicked((cur) => {
       const next = new Set(cur ?? []);
@@ -60,12 +52,20 @@ function PackageList({ status }: { status: PkgStatus }) {
     () =>
       all.filter(
         (p) =>
-          matches(p, q.trim().toLowerCase()) && (!color || p.colorTag === color) && (!place || places(p).includes(place)) && (!legacyOnly || p.legacy),
+          matches(p, q) && (!color || p.colorTag === color) && (!place || places(p).includes(place)) && (!legacyOnly || p.legacy),
       ),
     [all, q, color, place, legacyOnly],
   );
   const legacyCount = useMemo(() => all.filter((p) => p.legacy).length, [all]);
   const floor = status === "on_floor";
+  // Searching also looks at the other list, so a box that already left isn't just "No match".
+  const searching = q.trim() !== "";
+  const other = useLiveQuery(searching ? `list:${floor ? "checked_out" : "on_floor"}` : "list:none", () => (searching ? loadList(floor ? "checked_out" : "on_floor") : Promise.resolve([])));
+  const elsewhere = useMemo(() => {
+    if (!searching) return [];
+    const here = new Set(all.map((p) => p.code));
+    return (other.data ?? []).filter((p) => !here.has(p.code) && matches(p, q));
+  }, [searching, other.data, all, q]);
   // On the floor, recent deliveries come first; legacy boxes sit in their own section below.
   const recent = useMemo(() => (floor ? shown.filter((p) => !p.legacy) : shown), [floor, shown]);
   const legacy = useMemo(() => (floor ? shown.filter((p) => p.legacy).sort(byLegacyAge) : []), [floor, shown]);
@@ -110,10 +110,10 @@ function PackageList({ status }: { status: PkgStatus }) {
           {picked ? (
             <>
               <span className="mr-auto text-[13px] text-dim">tap boxes to pick</span>
-              <button type="button" onClick={() => setPicked(new Set(visible.map((p) => p.code)))} className="vw-press min-h-10 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-dim lowercase">
+              <button type="button" onClick={() => setPicked(new Set(visible.map((p) => p.code)))} className="vw-press min-h-12 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-dim lowercase">
                 all {visible.length}
               </button>
-              <button type="button" onClick={() => setPicked(null)} className="vw-press min-h-10 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-ink lowercase">
+              <button type="button" onClick={() => setPicked(null)} className="vw-press min-h-12 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-ink lowercase">
                 cancel
               </button>
             </>
@@ -121,7 +121,7 @@ function PackageList({ status }: { status: PkgStatus }) {
             <button
               type="button"
               onClick={() => setPicked(new Set())}
-              className="vw-press flex min-h-10 items-center gap-1.5 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-cyan lowercase"
+              className="vw-press flex min-h-12 items-center gap-1.5 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-cyan lowercase"
             >
               <ListChecks aria-hidden className="size-4" /> select
             </button>
@@ -156,13 +156,13 @@ function PackageList({ status }: { status: PkgStatus }) {
                   aria-label={`Legacy only, ${legacyCount}`}
                   onClick={() => setLegacyOnly((v) => !v)}
                   className={cx(
-                    "vw-press flex min-h-10 shrink-0 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
+                    "vw-press flex min-h-12 shrink-0 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
                     legacyOnly ? "border-amber bg-amber/10 text-amber" : "border-line bg-panel text-dim",
                   )}
                 >
                   <History aria-hidden className="size-3.5 text-amber" />
                   legacy
-                  <span className="rounded-[4px] bg-raised px-1.5 text-[11px] text-faint tabular-nums">{legacyCount}</span>
+                  <span className="rounded-[4px] bg-raised px-1.5 text-[12px] text-faint tabular-nums">{legacyCount}</span>
                 </button>
               ) : null}
               {usedPlaces.map(([name, n]) => {
@@ -174,13 +174,13 @@ function PackageList({ status }: { status: PkgStatus }) {
                     aria-pressed={on}
                     onClick={() => setPlace(on ? "" : name)}
                     className={cx(
-                      "vw-press flex min-h-10 shrink-0 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
+                      "vw-press flex min-h-12 shrink-0 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
                       on ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
                     )}
                   >
                     <MapPin aria-hidden className="size-3.5" />
                     {name}
-                    <span className="rounded-[4px] bg-raised px-1.5 text-[11px] text-faint tabular-nums">{n}</span>
+                    <span className="rounded-[4px] bg-raised px-1.5 text-[12px] text-faint tabular-nums">{n}</span>
                   </button>
                 );
               })}
@@ -197,7 +197,7 @@ function PackageList({ status }: { status: PkgStatus }) {
                     aria-pressed={on}
                     onClick={() => setColor(on ? "" : t)}
                     className={cx(
-                      "vw-press flex min-h-10 shrink-0 items-center gap-2 rounded-[8px] border px-3 text-[13px] lowercase",
+                      "vw-press flex min-h-12 shrink-0 items-center gap-2 rounded-[8px] border px-3 text-[13px] lowercase",
                       on ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
                     )}
                   >
@@ -234,7 +234,13 @@ function PackageList({ status }: { status: PkgStatus }) {
           ) : null}
         </div>
       ) : data && shown.length === 0 ? (
-        <p className="py-8 text-center text-[15px] text-dim">No match.</p>
+        elsewhere.length ? (
+          <p className="pt-2 text-[15px] text-dim">{floor ? "Not on the floor." : "Not checked out."}</p>
+        ) : searching && other.loading && !other.data ? (
+          <p className="py-8 text-center text-[15px] text-dim">Looking…</p>
+        ) : (
+          <p className="py-8 text-center text-[15px] text-dim">No match.</p>
+        )
       ) : (
         <>
           {recent.length > 0 ? (
@@ -260,7 +266,7 @@ function PackageList({ status }: { status: PkgStatus }) {
                   <span className="flex-1 font-sans text-[15px] font-semibold text-ink">
                     Legacy boxes <span className="text-faint">·</span> <span className="tabular-nums text-amber">{legacy.length}</span>
                   </span>
-                  <span className="text-[12px] text-faint">{legacyOpen ? "here before Floorcast" : "tap to show"}</span>
+                  <span className="text-[13px] text-faint">{legacyOpen ? "here before Floorcast" : "tap to show"}</span>
                   {legacyForced ? null : <ChevronDown aria-hidden className={cx("size-4 text-dim transition-transform", legacyOpen && "rotate-180")} />}
                 </button>
               ) : null}
@@ -278,10 +284,30 @@ function PackageList({ status }: { status: PkgStatus }) {
         </>
       )}
 
+      {elsewhere.length ? (
+        <section className="mt-6 flex flex-col" aria-label={floor ? "Matches that are checked out" : "Matches on the floor"}>
+          <h2 className={cx("m-0 font-sans text-[17px] font-semibold", floor ? "text-amber" : "text-cyan")}>
+            {floor ? "Checked out" : "On the floor"} <span className="tabular-nums">· {elsewhere.length}</span>
+          </h2>
+          <ul className="mt-2 flex flex-col border-t border-hair">
+            {elsewhere.slice(0, 50).map((p) => (
+              <li key={p.id}>
+                <PackageCard pkg={p} asOut={floor} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
+      {/* Room to scroll the last row above the buttons. */}
+      {picked?.size ? <div aria-hidden className="h-20" /> : null}
       {picked && picked.size > 0 ? (
         <div className="fixed inset-x-0 bottom-[calc(92px+env(safe-area-inset-bottom))] z-40 px-4">
-          <div className="mx-auto max-w-2xl">
-            <Button big variant="primary" onClick={() => setBatch(true)}>
+          <div className="mx-auto flex max-w-2xl gap-2">
+            <Button big className="w-auto! shrink-0 bg-raised! px-4!" onClick={() => setBatch("move")}>
+              Move {pickedBoxes}
+            </Button>
+            <Button big variant="primary" className="px-2! whitespace-nowrap" onClick={() => setBatch("out")}>
               Check out {pickedBoxes} {pickedBoxes === 1 ? "box" : "boxes"}
             </Button>
           </div>
@@ -289,10 +315,11 @@ function PackageList({ status }: { status: PkgStatus }) {
       ) : null}
       {batch && picked ? (
         <BatchCheckoutSheet
+          move={batch === "move"}
           pkgs={all.filter((p) => picked.has(p.code)).map((p) => ({ code: p.code, jobName: p.jobName, boxes: boxesHere(p) }))}
-          onCancel={() => setBatch(false)}
+          onCancel={() => setBatch(null)}
           onDone={() => {
-            setBatch(false);
+            setBatch(null);
             setPicked(null);
             reload();
           }}

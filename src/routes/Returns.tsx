@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { NameField } from "@/components/NameField";
+import { rememberName } from "@/lib/names";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { Camera, ChevronRight, PenLine, RotateCcw, ScanLine, Trash2, Undo2, X } from "lucide-react";
 import { Decode, DrawCheck } from "@/components/motion";
@@ -38,7 +40,7 @@ function TypeChip({ type, large }: { type: ReturnType; large?: boolean }) {
     <span
       className={cx(
         "inline-flex items-center gap-1.5 rounded-[6px] border border-line bg-raised px-2 text-ink lowercase",
-        large ? "py-1 text-[13px]" : "py-0.5 text-[11px]",
+        large ? "py-1 text-[13px]" : "py-0.5 text-[12px]",
       )}
     >
       <span className="text-cyan">{info.prefix}</span>
@@ -87,7 +89,7 @@ export function ReturnsPage() {
               setType("");
             }}
             className={cx(
-              "vw-press min-h-11 rounded-[var(--radius-box)] border text-[14px] lowercase",
+              "vw-press min-h-12 rounded-[var(--radius-box)] border text-[14px] lowercase",
               status === s ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
             )}
           >
@@ -125,7 +127,7 @@ export function ReturnsPage() {
                     aria-pressed={on}
                     onClick={() => setType(on ? "" : t.type)}
                     className={cx(
-                      "vw-press flex min-h-10 shrink-0 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
+                      "vw-press flex min-h-12 shrink-0 items-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
                       on ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
                     )}
                   >
@@ -164,14 +166,14 @@ export function ReturnsPage() {
                 <span className="flex min-w-0 flex-1 flex-col gap-1">
                   <span className="flex items-baseline justify-between gap-2">
                     <span className="code text-[19px] font-semibold tracking-[0.04em] text-cyan">{r.code}</span>
-                    <span className="shrink-0 text-[12px] text-faint">{ago(r.status === "closed" ? r.closedAt : r.createdAt)}</span>
+                    <span className="shrink-0 text-[13px] text-faint">{ago(r.status === "closed" ? r.closedAt : r.createdAt)}</span>
                   </span>
                   <span className="flex flex-wrap items-center gap-2">
                     <TypeChip type={r.type} />
-                    {r.vendor ? <span className="truncate text-[12px] text-dim">{r.vendor}</span> : null}
+                    {r.vendor ? <span className="truncate text-[13px] text-dim">{r.vendor}</span> : null}
                   </span>
                   {r.returnedBy || r.jobName || r.closedBy ? (
-                    <span className="truncate text-[12px] text-dim">
+                    <span className="truncate text-[13px] text-dim">
                       {[r.jobName, r.returnedBy ? `from ${r.returnedBy}` : null, r.status === "closed" && r.closedBy ? `closed by ${r.closedBy}` : null]
                         .filter(Boolean)
                         .join(" · ")}
@@ -207,6 +209,7 @@ export function ReturnNewPage() {
   }
 
   async function pick(type: ReturnType) {
+    rememberName(who);
     setBusy(true);
     try {
       const ret = await startReturn(type, who);
@@ -286,17 +289,7 @@ export function ReturnNewPage() {
         <label htmlFor="r-who" className="font-sans text-[22px] leading-tight font-bold tracking-[-0.02em] text-white">
           Who's returning it?
         </label>
-        <input
-          id="r-who"
-          autoFocus
-          required
-          maxLength={80}
-          autoComplete="off"
-          className="field h-14 text-[17px]"
-          placeholder="Sign your name"
-          value={who}
-          onChange={(e) => setWho(e.target.value)}
-        />
+        <NameField id="r-who" autoFocus value={who} onChange={setWho} />
         <div className="mt-2 flex items-baseline justify-between gap-3">
           <span className="font-sans text-[22px] leading-tight font-bold tracking-[-0.02em] text-white">What kind of return?</span>
         </div>
@@ -541,14 +534,14 @@ function ReturnEntry({ ret }: { ret: Ret }) {
       <div className="-mt-1 flex items-center gap-2">
         <BackButton onClick={back} />
         <span className="flex-1" />
-        <span className="text-[12px] text-faint">started {stamp(ret.createdAt)}</span>
+        <span className="text-[13px] text-faint">started {stamp(ret.createdAt)}</span>
       </div>
 
       <div
         className={
           open
-            ? "self-start rounded-[6px] border border-cyan bg-cyan/10 px-2 py-0.5 text-[12px] text-cyan uppercase"
-            : "self-start rounded-[6px] border border-line bg-raised px-2 py-0.5 text-[12px] text-ink"
+            ? "self-start rounded-[6px] border border-cyan bg-cyan/10 px-2 py-0.5 text-[13px] text-cyan uppercase"
+            : "self-start rounded-[6px] border border-line bg-raised px-2 py-0.5 text-[13px] text-ink"
         }
       >
         {open ? "Open return" : `Closed · ${ret.closedBy ?? "?"} · ${stamp(ret.closedAt)}`}
@@ -558,7 +551,7 @@ function ReturnEntry({ ret }: { ret: Ret }) {
         <Decode text={ret.code} className="code text-[44px] leading-none font-bold tracking-[0.05em] text-white" />
         <div className="flex flex-wrap items-center gap-2">
           <TypeChip type={ret.type} large />
-          {minted !== ret.type ? <span className="text-[12px] text-faint">started as {returnTypeInfo(minted).label.toLowerCase()}</span> : null}
+          {minted !== ret.type ? <span className="text-[13px] text-faint">started as {returnTypeInfo(minted).label.toLowerCase()}</span> : null}
         </div>
       </div>
 
@@ -652,7 +645,7 @@ function ReturnEntry({ ret }: { ret: Ret }) {
                 <span className="code w-12 shrink-0 text-[15px] font-semibold text-cyan">{t.prefix}</span>
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="font-sans text-[17px] font-semibold text-white">{t.label}</span>
-                  <span className="text-[12px] text-dim">{t.type === ret.type ? "current type" : t.hint}</span>
+                  <span className="text-[13px] text-dim">{t.type === ret.type ? "current type" : t.hint}</span>
                 </span>
               </button>
             ))}
@@ -704,7 +697,9 @@ function CloseSheet({ ret, busy, onCancel, onConfirm }: { ret: Ret; busy: boolea
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (who.trim()) onConfirm(who.trim(), note);
+          if (!who.trim()) return;
+          rememberName(who);
+          onConfirm(who.trim(), note);
         }}
         className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
       >
@@ -714,17 +709,7 @@ function CloseSheet({ ret, busy, onCancel, onConfirm }: { ret: Ret; busy: boolea
         <label htmlFor="closed-by" className="font-sans text-[28px] leading-tight font-bold tracking-[-0.02em]">
           Closed out by:
         </label>
-        <input
-          id="closed-by"
-          autoFocus
-          required
-          maxLength={80}
-          autoComplete="off"
-          className="field h-14 text-[17px]"
-          placeholder="Sign your name"
-          value={who}
-          onChange={(e) => setWho(e.target.value)}
-        />
+        <NameField id="closed-by" autoFocus value={who} onChange={setWho} />
         <Field label="What happened" htmlFor="close-note" hint="optional">
           <textarea
             id="close-note"

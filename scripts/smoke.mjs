@@ -662,6 +662,27 @@ try {
     await shot("17c-legacy-entry");
   });
 
+  await step("Move several at once; a search also finds what's out", async () => {
+    const mk = (code, more) => newRow("packages", { code, job_name: `Move Test ${code.slice(-1)}`, vendor: "Zephyr", last_location: "Warehouse", location_at: new Date().toISOString(), ...more });
+    const three = [mk("VW-MVAAA1"), mk("VW-MVAAA2"), mk("VW-MVAAA3", { status: "checked_out", checked_out_to: "Truck 5", checked_out_at: new Date().toISOString() })];
+    rows.push(...three);
+    await page.goto(`http://localhost:${PORT}/`);
+    await page.getByLabel("Search").fill("zephyr move");
+    await expect(page.getByRole("region", { name: "Matches that are checked out" }).getByText("Move Test 3"), "out match shown on the floor list");
+    await page.getByRole("button", { name: "select", exact: true }).click();
+    await page.getByRole("button", { name: "all 2", exact: true }).click();
+    await page.getByRole("button", { name: "Move 2", exact: true }).click();
+    await page.locator("#batch-to").getByRole("radio", { name: "Conex 4" }).click();
+    await page.fill("#batch-by", "Luis");
+    await shot("17c2-batch-move");
+    await page.getByRole("dialog").getByRole("button", { name: "Move 2 boxes" }).click();
+    await expect(page.getByText("2 boxes marked at Conex 4."), "batch move toast");
+    if (three.map((r) => r.last_location).join() !== "Conex 4,Conex 4,Warehouse") throw new Error("batch move saved wrong places");
+    for (const r of three) rows.splice(rows.indexOf(r), 1);
+    for (let i = moves.length; i--; ) if (moves[i].package_code.startsWith("VW-MVAAA")) moves.splice(i, 1);
+    await page.goto(`http://localhost:${PORT}/`);
+  });
+
   await step("Batch check-out from the floor list skips a box another phone took", async () => {
     await page.getByRole("link", { name: "floor", exact: true }).click();
     await page.getByRole("button", { name: "select", exact: true }).click();
@@ -972,9 +993,12 @@ try {
     await expect(page.getByText("Not in Floorcast"), "unknown box");
     await shot("23b-station-flash-error");
     await page.waitForTimeout(2200);
-    // Problems show their card, then go: only boxes checked out stay in the list.
-    const listed = await page.locator("li[data-line]").allTextContents();
-    if (!listed.length || listed.some((t) => !t.includes(box.code))) throw new Error(`station list should hold only the checked-out box: ${JSON.stringify(listed)}`);
+    // What didn't go through stays on screen, in its own group, until it's cleared.
+    const missed = page.getByRole("region", { name: "Not checked out" });
+    const listed = await missed.locator("li[data-line]").allTextContents();
+    if (listed.length !== 2 || !listed.some((t) => t.includes(locCode)) || !listed.some((t) => t.includes("VW-NOPE99"))) throw new Error(`failed scans not kept: ${JSON.stringify(listed)}`);
+    await missed.getByRole("button", { name: /^Clear .*VW-NOPE99/ }).click();
+    if ((await missed.locator("li[data-line]").count()) !== 1) throw new Error("clearing a failed scan");
     await shot("23c-station-list");
     // A return can be started right from the station; the badge supplies the name.
     await page.getByRole("button", { name: "start a return" }).click();
@@ -989,7 +1013,7 @@ try {
     await scanText(`VW-BADGE:${dana.badge}`);
     const bye = page.locator('[data-hello="out"]');
     await expect(bye.getByText("You're signed out."), "badge again signs out");
-    await expect(bye.getByText("1 box checked out"), "sign-out summary");
+    await expect(bye.getByText("1 box checked out · 1 NOT checked out"), "sign-out summary");
     await page.waitForTimeout(900);
     await shot("23g-station-bye");
     await bye.waitFor({ state: "detached", timeout: 4000 });
@@ -1009,6 +1033,13 @@ try {
     await scanText(`VW-BADGE:${dana.badge}`);
     await expect(page.getByText("Hi Dana R."), "signed in");
     await page.waitForTimeout(2400);
+    // Theirs from an earlier sign-in: scanning it offers to put it back.
+    await scanText(box.code);
+    await page.waitForTimeout(2000);
+    await page.getByRole("button", { name: "Put back Station Box" }).click();
+    await expect(page.getByText("put back · on the floor"), "put back row");
+    if (box.status !== "on_floor" || box.returned_by !== "Dana R.") throw new Error(`put back wrong: ${JSON.stringify(box)}`);
+    Object.assign(box, { status: "checked_out" });
     await ctx.setOffline(true);
     await scanText(kept.code);
     await expect(page.getByText(/saved here until the signal is back/), "says it's saved, not sent");
@@ -1047,6 +1078,19 @@ try {
     await page.waitForTimeout(2400);
     await scanText(`VW-BADGE:${employees.find((e) => e.name === "Rick A.").badge}`);
     await page.locator('[data-hello="out"]').waitFor({ state: "detached", timeout: 5000 });
+
+    // A newer upload is picked up while nobody is signed in, once, and never in a loop.
+    let loads = 0;
+    const onLoad = () => (loads += 1);
+    page.on("load", onLoad);
+    await ctx.route("**/version.json", (r) => r.fulfill({ status: 200, contentType: "application/json", body: '{"builtAt":"2099-01-01T00:00:00.000Z"}' }));
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await page.waitForEvent("load", { timeout: 25_000 });
+    await expect(page.getByText("Scan your badge"), "still the station after updating");
+    await page.waitForTimeout(16_000);
+    page.off("load", onLoad);
+    await ctx.unroute("**/version.json");
+    if (loads !== 1) throw new Error(`station reloaded ${loads} times for one new version`);
 
     await page.getByRole("button", { name: "exit" }).click();
     await page.fill("#station-pin", "1");

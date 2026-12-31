@@ -19,7 +19,7 @@ export function LocationPicker({ id, value, onChange }: { id: string; value: str
 
   const chip = (on: boolean) =>
     cx(
-      "vw-press flex min-h-11 items-center justify-center rounded-[var(--radius-box)] border px-2 text-[13px] lowercase",
+      "vw-press flex min-h-12 items-center justify-center rounded-[var(--radius-box)] border px-2 text-[13px] lowercase",
       on ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
     );
 
@@ -75,7 +75,7 @@ export function LocationPicker({ id, value, onChange }: { id: string; value: str
             value={value}
             onChange={(e) => onChange(e.target.value)}
           />
-          {!value.trim() ? <p className="text-[12px] text-danger">Type where it is, or pick a place above.</p> : null}
+          {!value.trim() ? <p className="text-[13px] text-danger">Type where it is, or pick a place above.</p> : null}
         </div>
       ) : null}
     </div>

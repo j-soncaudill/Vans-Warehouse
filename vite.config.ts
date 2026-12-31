@@ -28,9 +28,14 @@ const HEADERS = `/
   Cache-Control: no-cache
 /sw.js
   Cache-Control: no-cache
+/version.json
+  Cache-Control: no-store
 /manifest.webmanifest
   Cache-Control: no-cache
 `;
+
+/** Shown in Backup & setup, and in version.json so a running app can tell a newer upload is there. */
+const BUILT_AT = new Date().toISOString();
 
 function pagesFiles(): Plugin {
   return {
@@ -39,6 +44,7 @@ function pagesFiles(): Plugin {
     closeBundle() {
       writeFileSync(path.join(distDir, "_redirects"), REDIRECTS);
       writeFileSync(path.join(distDir, "_headers"), HEADERS);
+      writeFileSync(path.join(distDir, "version.json"), JSON.stringify({ builtAt: BUILT_AT }));
     },
   };
 }
@@ -65,8 +71,7 @@ export default defineConfig(({ mode }) => {
       __SHOP_PIN_HASH__: JSON.stringify(pinHash),
       __DEMO__: JSON.stringify(demo),
       __MANUAL__: JSON.stringify(manual),
-      // Shown in Backup & setup, so you can tell which upload a phone is running.
-      __BUILT_AT__: JSON.stringify(new Date().toISOString()),
+      __BUILT_AT__: JSON.stringify(BUILT_AT),
     },
     resolve: {
       alias: { "@": path.join(root, "src") },

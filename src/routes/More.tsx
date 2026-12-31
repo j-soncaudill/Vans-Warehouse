@@ -56,7 +56,7 @@ async function systemCheck(): Promise<Check[]> {
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="flex flex-col gap-3 border-b border-hair pb-6">
-      <h2 className="m-0 text-[12px] font-normal text-faint">{title.toLowerCase()}</h2>
+      <h2 className="m-0 text-[13px] font-normal text-faint">{title.toLowerCase()}</h2>
       {children}
     </section>
   );
@@ -154,7 +154,7 @@ function AdminMore({ onSwitch }: { onSwitch: () => void }) {
             aria-selected={tab === t}
             onClick={() => pickTab(t)}
             className={cx(
-              "vw-press flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-[10px] border px-3 text-[14px] lowercase",
+              "vw-press flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-[10px] border px-3 text-[14px] lowercase",
               tab === t ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
             )}
           >
@@ -247,7 +247,7 @@ function AdminMore({ onSwitch }: { onSwitch: () => void }) {
             <Button onClick={onSwitch}>
               <Lock className="size-[18px]" /> Switch role
             </Button>
-            <p className="text-center text-[12px] text-faint">
+            <p className="text-center text-[13px] text-faint">
               Floorcast version: <span className="code text-dim">{BUILT}</span>
             </p>
           </Section>

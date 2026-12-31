@@ -121,7 +121,7 @@ export function AlertsSection() {
         {on ? <Bell aria-hidden className="size-5 text-cyan" /> : <BellOff aria-hidden className="size-5 text-dim" />}
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="text-[15px] text-ink">Alerts</span>
-          <span className="text-[12px] text-dim">Daily 7 AM summary on this phone</span>
+          <span className="text-[13px] text-dim">Daily 7 AM summary on this phone</span>
         </span>
         <span aria-hidden className={cx("relative h-7 w-12 shrink-0 rounded-full border transition-colors", on ? "border-cyan bg-cyan" : "border-line bg-raised")}>
           <span className={cx("absolute top-[3px] size-5 rounded-full bg-white shadow transition-[left]", on ? "left-[23px]" : "left-[3px]")} />

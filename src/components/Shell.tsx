@@ -1,6 +1,6 @@
 import { useCallback, useState, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { ArrowRight, ChartColumn, DatabaseBackup, HardHat, LayoutGrid, Plus, ScanLine, Undo2 } from "lucide-react";
+import { ArrowRight, ChartColumn, DatabaseBackup, HardHat, LayoutGrid, Plus, RefreshCw, ScanLine, Undo2 } from "lucide-react";
 import { Confirm, cx, errorText, toast, useOnline } from "@/components/ui";
 import { useRole } from "@/lib/role";
 import { AlertsPrompt } from "@/components/Alerts";
@@ -13,12 +13,13 @@ import { isReturnCode } from "@/lib/codes";
 import { getPackage } from "@/lib/packages";
 import { stateOf } from "@/lib/pieces";
 import { DEMO_UI } from "@/lib/supabase";
+import { updateTo, useNewVersion } from "@/lib/version";
 
 export function Brand({ large }: { large?: boolean }) {
   return (
     <span className="flex items-center gap-3">
       <img src={logo} alt="VANS" className={large ? "h-9 w-auto" : "h-6 w-auto"} />
-      <span className={cx("text-faint lowercase", large ? "text-[15px]" : "hidden text-[12px] min-[360px]:inline")}>floorcast</span>
+      <span className={cx("text-faint lowercase", large ? "text-[15px]" : "hidden text-[13px] min-[360px]:inline")}>floorcast</span>
     </span>
   );
 }
@@ -30,7 +31,7 @@ function LiveDot({ status }: { status: LiveStatus }) {
   // Each time data changes (another phone, or this one) the dot beats once.
   const beat = useChangeVersion();
   return (
-    <span className={cx("flex items-center gap-1.5 text-[12px]", s === "offline" ? "text-danger" : s === "live" ? "text-cyan" : "text-dim")} aria-live="polite">
+    <span className={cx("flex items-center gap-1.5 text-[13px]", s === "offline" ? "text-danger" : s === "live" ? "text-cyan" : "text-dim")} aria-live="polite">
       <span aria-hidden className="relative flex size-1.5">
         {s === "live" ? <span className="vw-ping absolute inset-0 rounded-full bg-cyan" /> : null}
         {s === "live" && beat > 0 ? <span key={beat} className="vw-beat absolute inset-0 rounded-full bg-cyan" /> : null}
@@ -66,6 +67,7 @@ export function Shell({ children }: { children: ReactNode }) {
   const active = TABS.findIndex((t) => tabOn(t, path));
   const { role, switchRole, freshAdmin, doneFreshAdmin } = useRole();
   const [askSwitch, setAskSwitch] = useState(false);
+  const version = useNewVersion();
 
   const onWedge = useCallback(
     async (code: string) => {
@@ -90,7 +92,7 @@ export function Shell({ children }: { children: ReactNode }) {
   return (
     <div className="mx-auto flex min-h-dvh w-full max-w-2xl flex-col">
       {DEMO_UI ? (
-        <p className="grad-cyan px-4 py-1 text-center text-[12px] text-cyan-ink">demo · sample data · nothing is saved</p>
+        <p className="grad-cyan px-4 py-1 text-center text-[13px] text-cyan-ink">demo · sample data · nothing is saved</p>
       ) : null}
       <header className="sticky top-0 z-30 flex items-center gap-3 bg-[#071216]/80 px-4 pt-[max(env(safe-area-inset-top),10px)] pb-2 backdrop-blur-md">
         <Link to="/" className="min-w-0 flex-1" aria-label="On floor">
@@ -102,7 +104,7 @@ export function Shell({ children }: { children: ReactNode }) {
             to="/reports"
             aria-label="Reports"
             className={cx(
-              "vw-press inline-flex size-11 items-center justify-center rounded-[var(--radius-box)] border bg-panel active:bg-raised",
+              "vw-press inline-flex size-12 items-center justify-center rounded-[var(--radius-box)] border bg-panel active:bg-raised",
               path === "/reports" ? "border-cyan text-cyan" : "border-line text-ink",
             )}
           >
@@ -114,7 +116,7 @@ export function Shell({ children }: { children: ReactNode }) {
             to="/more"
             aria-label="Backup and restore"
             className={cx(
-              "vw-press inline-flex size-11 items-center justify-center rounded-[var(--radius-box)] border bg-panel active:bg-raised",
+              "vw-press inline-flex size-12 items-center justify-center rounded-[var(--radius-box)] border bg-panel active:bg-raised",
               path === "/more" ? "border-cyan text-cyan" : "border-line text-ink",
             )}
           >
@@ -132,6 +134,13 @@ export function Shell({ children }: { children: ReactNode }) {
         )}
       </header>
       <OfflineBar />
+      {version ? (
+        <div className="px-4 pb-1">
+          <button type="button" onClick={() => updateTo(version, true)} className="vw-press flex min-h-12 w-full items-center gap-2.5 rounded-[10px] border border-cyan bg-cyan/10 px-3.5 text-left text-[15px] text-cyan">
+            <RefreshCw aria-hidden className="size-4.5" /> New version ready · tap to update
+          </button>
+        </div>
+      ) : null}
       {freshAdmin && doneFreshAdmin ? <AlertsPrompt onDone={doneFreshAdmin} /> : null}
       {askSwitch ? (
         <Confirm
@@ -173,7 +182,7 @@ export function Shell({ children }: { children: ReactNode }) {
                 to={to}
                 aria-current={on ? "page" : undefined}
                 className={cx(
-                  "vw-press relative flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-[12px] text-[11px] whitespace-nowrap",
+                  "vw-press relative flex min-h-[60px] flex-col items-center justify-center gap-1 rounded-[12px] text-[12px] whitespace-nowrap",
                   on ? "text-cyan [text-shadow:0_0_10px_rgb(45_174_196/0.6)]" : "text-dim active:text-ink",
                 )}
               >

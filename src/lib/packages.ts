@@ -500,6 +500,34 @@ export async function checkOutMany(pkgs: Array<Pick<Pkg, "code" | "jobName">>, t
   return result;
 }
 
+/** Moves several boxes to one place, a few at a time. Ones already there count as done. */
+export async function moveMany(pkgs: Array<Pick<Pkg, "code" | "jobName">>, to: string, movedBy: string, onEach?: (done: number) => void): Promise<BatchResult> {
+  const place = cleanLocation(to);
+  if (!place) throw new Error("Pick where they went, or type it under Other.");
+  if (!movedBy.trim()) throw new Error("Enter who moved them.");
+  const result: BatchResult = { done: [], skipped: [] };
+  let n = 0;
+  const left = [...pkgs];
+  const run = async () => {
+    for (let p = left.shift(); p; p = left.shift()) {
+      const skip = (reason: string) => result.skipped.push({ code: p!.code, jobName: p!.jobName, reason });
+      try {
+        const now = await getPackage(p.code);
+        const at = now && (now.code === p.code ? places(now) : [stateOf(now, p.code).lastLocation]);
+        if (!now) skip("removed");
+        // Taken by someone since it was picked: moving it would say it's here.
+        else if (stateOf(now, p.code).status === "checked_out") skip(`out to ${stateOf(now, p.code).checkedOutTo ?? "someone"}`);
+        else result.done.push(at?.length === 1 && at[0] === place ? now : await movePackage(p.code, place, movedBy));
+      } catch {
+        skip("did not save");
+      }
+      onEach?.((n += 1));
+    }
+  };
+  await Promise.all([run(), run(), run(), run()]);
+  return result;
+}
+
 /** Records where a box, one piece, or everything still here is now, plus a history entry. Works on the floor or checked out. */
 export async function movePackage(code: string, to: string, movedBy: string): Promise<Pkg> {
   const place = cleanLocation(to);

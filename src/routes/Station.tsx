@@ -17,6 +17,7 @@ import { startReturn, type Ret } from "@/lib/returns";
 import { STATION_IDLE_MIN, STATION_IDLE_MS, beep, setStationMode } from "@/lib/station";
 import { DEMO_UI } from "@/lib/supabase";
 import { ago } from "@/lib/time";
+import { updateTo, useNewVersion } from "@/lib/version";
 
 type Tone = "ok" | "bad" | "warn";
 type Line = {
@@ -31,6 +32,8 @@ type Line = {
   detail?: string;
   code?: string;
   undone?: boolean;
+  /** Already theirs from before this sign-in: they can put it back, but it isn't counted as taken now. */
+  mine?: boolean;
   isReturn?: boolean;
   /** Saved on this scanner with no signal: the waiting action, so its row can turn red if it's refused. */
   opId?: string;
@@ -60,12 +63,13 @@ type Group = { key: string; job: string | null; lines: Line[] };
 function byJob(lines: Line[]): Group[] {
   const groups = new Map<string, Group>();
   for (const l of lines) {
-    const key = l.isReturn ? "return" : `job:${(l.job ?? "").trim().toLowerCase()}`;
+    const key = l.tone === "bad" ? "bad" : l.isReturn ? "return" : `job:${(l.job ?? "").trim().toLowerCase()}`;
     const g = groups.get(key);
     if (g) g.lines.push(l);
-    else groups.set(key, { key, job: l.isReturn ? null : (l.job ?? null), lines: [l] });
+    else groups.set(key, { key, job: key === "bad" ? "Not checked out" : l.isReturn ? null : (l.job ?? null), lines: [l] });
   }
-  return [...groups.values()];
+  // What didn't go through comes first, so nobody walks off with it.
+  return [...groups.values()].sort((a, b) => Number(b.key === "bad") - Number(a.key === "bad"));
 }
 
 const calm = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -107,7 +111,8 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
   };
 
   const [checking, setChecking] = useState(false);
-  const { failed, pending } = useOffline();
+  const { failed, pending, syncing } = useOffline();
+  const version = useNewVersion();
 
   // What's needed to keep scanning with no signal: who has which badge, and the list of boxes.
   useEffect(() => {
@@ -133,7 +138,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
     if (!bad.length) return;
     bump(-bad.length);
     beep("bad");
-    setLines((ls) => ls.map((l) => (bad.some((b) => b.id === l.id) ? { ...l, tone: "bad", ...(l.tone === "warn" ? { title: l.code ?? l.title, job: "Not in Floorcast" } : {}), sub: "not checked out · tap the red bar to see why" } : l)));
+    setLines((ls) => ls.map((l) => (bad.some((b) => b.id === l.id) ? { ...l, tone: "bad", detail: undefined, ...(l.tone === "warn" ? { title: l.code ?? l.title, job: "Not in Floorcast" } : {}), sub: "not checked out · tap the red bar to see why" } : l)));
   }, [failed, pending]);
 
   const signOut = useCallback((note?: string) => {
@@ -147,7 +152,8 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
     setLines([]);
     setFlash(null);
     beep("out");
-    setHello({ id: ++lineId, mode: "out", name: p.name, note: note ?? `${boxes(countRef.current)} checked out` });
+    const missed = linesRef.current.filter((l) => l.tone === "bad").length;
+    setHello({ id: ++lineId, mode: "out", name: p.name, note: note ?? `${boxes(countRef.current)} checked out${missed ? ` · ${missed} NOT checked out` : ""}` });
   }, []);
 
   const handle = useCallback(
@@ -163,14 +169,14 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
         setReturning(false);
       }
       const person = whoRef.current;
-      const say = (tone: Tone, title: string, detail?: string, code?: string, more?: Pick<Line, "job" | "sub" | "opId">) => {
+      const say = (tone: Tone, title: string, detail?: string, code?: string, more?: Pick<Line, "job" | "sub" | "opId" | "mine">) => {
         beep(tone);
         const line: Line = { id: ++lineId, tone, title, detail, code, ...more };
         // A box already in this list (scanned twice): show the card, but don't add a second row.
-        const dup = code && whoRef.current ? linesRef.current.find((l) => l.code === code && !l.undone && !l.isReturn) : undefined;
+        const dup = code && whoRef.current ? linesRef.current.find((l) => l.code === code && !l.undone && !l.isReturn && l.tone !== "bad") : undefined;
         if (dup) setLines((ls) => ls.map((l) => (l.id === dup.id ? { ...l, pulse: (l.pulse ?? 0) + 1 } : l)));
-        // Only boxes checked out stay in the list; problems just show their card, which fades.
-        else if (whoRef.current && (tone === "ok" || more?.opId)) setLines((l) => [line, ...l.filter((x) => !(x.undone && x.code === code))].slice(0, 200));
+        // Boxes stay in the list, and so do ones that didn't go through, until they do or are cleared.
+        else if (whoRef.current && code && (tone !== "warn" || more?.opId || more?.mine)) setLines((l) => [line, ...l.filter((x) => !((x.undone || x.tone === "bad") && x.code === code))].slice(0, 200));
         setFlash(dup ? { ...line, target: dup.id } : line);
       };
 
@@ -213,7 +219,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
         const st = entry && stateOf(entry, code);
         if (entry && st?.status === "checked_out") {
           const { title, ...more } = called(entry, code);
-          if (st.checkedOutTo === person.name) say("warn", title, "already checked out to you", code, more);
+          if (st.checkedOutTo === person.name) say("warn", title, "already checked out to you", code, { ...more, mine: true });
           else say("bad", `Already out to ${st.checkedOutTo ?? "someone"}`, `${[title, st.checkedOutAt ? ago(st.checkedOutAt) : null].filter(Boolean).join(" · ")}. Nothing changed.`, code, more);
         }
         else say("bad", "Didn't save", "Scan it again.", code);
@@ -253,7 +259,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
     try {
       await undoCheckOut(line.code, person.name);
       notifyChanged();
-      bump(-1);
+      if (!line.mine) bump(-1);
       beep("undo");
       setLines((l) => l.map((x) => (x.id === line.id ? { ...x, undone: true } : x)));
       // Scanning it again right away should check it out again, not count as a double read.
@@ -395,6 +401,15 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
     };
   }, []);
 
+  // A newer upload is on the site: load it while nobody is using the station.
+  useEffect(() => {
+    if (!version || who || camera || exiting || hello || checking || syncing) return;
+    const timer = window.setInterval(() => {
+      if (!whoRef.current && navigator.onLine && Date.now() - lastAt.current > 10_000) updateTo(version);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [version, who, camera, exiting, hello, checking, syncing]);
+
   // Nobody walks off still signed in: a stretch with no scans signs them out.
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -432,7 +447,7 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
       {who ? null : <CodeField />}
       <header className="flex items-center justify-between gap-2">
         <Brand />
-        <span className="flex items-center gap-1.5 rounded-[8px] border border-line px-2.5 py-1 text-[12px] text-dim lowercase">
+        <span className="flex items-center gap-1.5 rounded-[8px] border border-line px-2.5 py-1 text-[13px] text-dim lowercase">
           <IdCard aria-hidden className="size-3.5 text-cyan" /> check-out station
         </span>
       </header>
@@ -455,14 +470,14 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
               <button
                 type="button"
                 onClick={() => openReturn(true)}
-                className="vw-press mt-2.5 inline-flex min-h-10 items-center gap-1.5 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-ink lowercase"
+                className="vw-press mt-2.5 inline-flex min-h-12 items-center gap-1.5 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-ink lowercase"
               >
                 <PackageX aria-hidden className="size-4 text-cyan" /> start a return
               </button>
             </div>
             <span className="flex shrink-0 flex-col items-end leading-none">
               <span className="font-sans text-[34px] font-bold text-cyan tabular-nums">{count}</span>
-              <span className="text-[11px] text-faint">checked out</span>
+              <span className="text-[12px] text-faint">checked out</span>
             </span>
           </div>
 
@@ -473,12 +488,13 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
           ) : (
             <div className="flex flex-col gap-3" aria-label="Scanned this time">
               {byJob(lines).map((g) => {
-                const n = g.lines.filter((l) => !l.undone && l.tone !== "bad").length;
+                const n = g.lines.filter((l) => !l.undone && !l.mine).length;
+                const bad = g.key === "bad";
                 return (
-                  <section key={g.key} aria-label={g.job ?? "Returns"} className="overflow-hidden rounded-[14px] border border-cyan/40 bg-cyan/5">
-                    <h2 className="m-0 flex items-baseline justify-between gap-3 border-b border-cyan/30 bg-cyan/10 px-3.5 py-2 font-sans">
-                      <span className="min-w-0 text-[15px] leading-tight font-semibold break-words text-cyan">{g.job ?? "Returns"}</span>
-                      <span className="shrink-0 text-[14px] font-semibold text-cyan tabular-nums">{n}</span>
+                  <section key={g.key} aria-label={g.job ?? "Returns"} className={cx("overflow-hidden rounded-[14px] border", bad ? "border-danger bg-danger/10" : "border-cyan/40 bg-cyan/5")}>
+                    <h2 className={cx("m-0 flex items-baseline justify-between gap-3 border-b px-3.5 py-2 font-sans", bad ? "border-danger/50 bg-danger/15 text-danger" : "border-cyan/30 bg-cyan/10 text-cyan")}>
+                      <span className="min-w-0 text-[15px] leading-tight font-semibold break-words">{g.job ?? "Returns"}</span>
+                      <span className="shrink-0 text-[14px] font-semibold tabular-nums">{n || ""}</span>
                     </h2>
                     <ul className="m-0 flex list-none flex-col p-0">
                       {g.lines.map((l) => (
@@ -493,16 +509,26 @@ export function StationScreen({ onExit }: { onExit: () => void }) {
                           <div className="min-w-0 flex-1">
                             {/* The item is what people check, so it wraps instead of trailing off. */}
                             <p className={cx("font-sans text-[18px] leading-tight font-semibold break-words text-white", l.undone && "line-through")}>{l.title}</p>
-                            <p className="mt-0.5 text-[13px] break-words text-dim">{l.undone ? "undone · back on the floor" : (l.sub ?? (l.isReturn ? l.detail : l.code))}</p>
+                            <p className="mt-0.5 text-[13px] break-words text-dim">{bad ? [l.job, (l.detail ?? l.sub)?.replace(/ ?Nothing changed\.$/, "").replace(/\.$/, ""), l.code].filter(Boolean).join(" · ") : l.undone ? (l.mine ? "put back · on the floor" : "undone · back on the floor") : l.mine ? `${l.sub ? `${l.sub} · ` : ""}already yours` : (l.sub ?? (l.isReturn ? l.detail : l.code))}</p>
                           </div>
                           {l.tone !== "bad" && !l.undone && !l.isReturn ? (
                             <button
                               type="button"
                               onClick={() => void undo(l)}
-                              aria-label={`Undo ${[l.job, l.title, l.sub].filter(Boolean).join(" ")}`}
-                              className="vw-press flex min-h-11 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-panel px-2.5 text-[13px] text-ink lowercase"
+                              aria-label={`${l.mine ? "Put back" : "Undo"} ${[l.job, l.title, l.sub].filter(Boolean).join(" ")}`}
+                              className="vw-press flex min-h-12 shrink-0 items-center gap-1.5 rounded-[10px] border border-line bg-panel px-2.5 text-[13px] text-ink lowercase"
                             >
-                              <Undo2 aria-hidden className="size-4" /> undo
+                              <Undo2 aria-hidden className="size-4" /> {l.mine ? "put back" : "undo"}
+                            </button>
+                          ) : null}
+                          {bad ? (
+                            <button
+                              type="button"
+                              onClick={() => setLines((ls) => ls.filter((x) => x.id !== l.id))}
+                              aria-label={`Clear ${[l.title, l.code].filter(Boolean).join(" ")}`}
+                              className="vw-press flex size-12 shrink-0 items-center justify-center rounded-[10px] border border-line bg-panel text-ink"
+                            >
+                              <X aria-hidden className="size-5" />
                             </button>
                           ) : null}
                         </li>
@@ -884,10 +910,10 @@ function DemoScans({ onScan, signedIn }: { onScan: (raw: string) => void; signed
   }, [signedIn]);
   return (
     <div className="flex flex-col gap-1.5 rounded-[12px] border border-dashed border-line p-2.5">
-      <p className="text-[12px] text-faint">preview: tap to pretend-scan</p>
+      <p className="text-[13px] text-faint">preview: tap to pretend-scan</p>
       <div className="flex flex-wrap gap-1.5">
         {people.slice(0, 2).map((p) => (
-          <button key={p.id} type="button" onClick={() => onScan(badgePayload(p.badge))} className="vw-press rounded-[8px] border border-cyan/50 bg-cyan/10 px-2.5 py-1.5 text-[12px] text-cyan">
+          <button key={p.id} type="button" onClick={() => onScan(badgePayload(p.badge))} className="vw-press rounded-[8px] border border-cyan/50 bg-cyan/10 px-2.5 py-1.5 text-[13px] text-cyan">
             {p.name}'s badge
           </button>
         ))}
@@ -895,7 +921,7 @@ function DemoScans({ onScan, signedIn }: { onScan: (raw: string) => void; signed
           .slice(0, 4)
           .flatMap((b) => (isMulti(b) ? b.pieces.slice(0, 3).map((x) => ({ code: pieceCode(b.code, x.n), name: `${b.jobName} ${x.n}/${b.pieces.length}` })) : [{ code: b.code, name: b.jobName }]))
           .map((b) => (
-            <button key={b.code} type="button" onClick={() => onScan(b.code)} className="vw-press rounded-[8px] border border-line bg-panel px-2.5 py-1.5 text-[12px] text-dim">
+            <button key={b.code} type="button" onClick={() => onScan(b.code)} className="vw-press rounded-[8px] border border-line bg-panel px-2.5 py-1.5 text-[13px] text-dim">
               {b.name.replace(/^Example: /, "")}
             </button>
           ))}

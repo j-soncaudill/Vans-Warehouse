@@ -38,7 +38,7 @@ export function OfflineBar({ large = false }: { large?: boolean }) {
           <p
             className={cx(
               "flex items-center gap-2 rounded-[8px] border px-3",
-              large ? "min-h-11 py-2 text-[15px]" : "py-1.5 text-[12px]",
+              large ? "min-h-12 py-2 text-[15px]" : "py-1.5 text-[13px]",
               online ? "border-cyan/40 bg-cyan/10 text-cyan" : "border-amber/50 bg-amber/10 text-amber",
             )}
           >
@@ -52,7 +52,7 @@ export function OfflineBar({ large = false }: { large?: boolean }) {
             onClick={() => setOpen(true)}
             className={cx(
               "vw-press flex items-center gap-2 rounded-[8px] border border-danger/60 bg-[#1c0c0d] px-3 text-left text-danger",
-              large ? "min-h-12 py-2 text-[15px]" : "py-1.5 text-[12px]",
+              large ? "min-h-12 py-2 text-[15px]" : "py-1.5 text-[13px]",
             )}
           >
             <TriangleAlert aria-hidden className="size-3.5" />
@@ -72,7 +72,7 @@ export function OfflineBar({ large = false }: { large?: boolean }) {
                     <span className="font-sans text-[15px] font-semibold text-white">
                       {KIND[f.kind]} · {f.jobName}
                     </span>
-                    <span className="code text-[12px] text-cyan">{f.code}</span>
+                    <span className="code text-[13px] text-cyan">{f.code}</span>
                   </div>
                   <p className="mt-1 text-[14px] text-ink">{f.message}</p>
                   {f.op ? (

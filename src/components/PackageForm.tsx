@@ -1,5 +1,6 @@
 import { Check } from "lucide-react";
 import { LocationPicker } from "@/components/LocationPicker";
+import { NameField } from "@/components/NameField";
 import { ItemNames } from "@/components/ItemNames";
 import { JobInput } from "@/components/JobInput";
 import { PmPicker, VendorPicker } from "@/components/VendorPicker";
@@ -7,7 +8,7 @@ import { Field, Stepper, YesNoBlank, cx } from "@/components/ui";
 import { MAX_PIECES } from "@/lib/pieces";
 import { COLOR_HEX, COLOR_TAGS, type FormValues } from "@/lib/form";
 
-type TextKey = "poNumber" | "deliveredBy" | "receivedBy";
+type TextKey = "poNumber" | "deliveredBy";
 
 const thisMonth = () => new Date().toISOString().slice(0, 7);
 
@@ -23,7 +24,7 @@ function LegacySwitch({ values, onChange }: { values: FormValues; onChange: (pat
         aria-label="Legacy box, here before Floorcast"
         onClick={() => onChange({ legacy: !values.legacy, ...(values.legacy ? { legacyMonth: "" } : {}) })}
         className={cx(
-          "vw-press inline-flex h-8 items-center gap-2 self-start rounded-full border px-3 font-mono text-[12px] lowercase",
+          "vw-press inline-flex h-12 items-center gap-2 self-start rounded-full border px-3 font-mono text-[13px] lowercase",
           values.legacy ? "border-amber bg-amber/15 text-amber" : "border-line bg-panel text-dim",
         )}
       >
@@ -84,7 +85,7 @@ export function PackageForm({
         {/* "Same as vendor" stays in step when the vendor changes. */}
         <VendorPicker id="f-vendor" value={values.vendor} onChange={(vendor) => onChange({ vendor, ...(sameAsVendor ? { deliveredBy: vendor } : {}) })} />
       </Field>
-      <div className="grid grid-cols-2 items-start gap-2.5">
+      <div className="grid grid-cols-2 items-start gap-2.5 *:min-w-0">
         <div className="flex flex-col gap-2">
           {text("deliveredBy", "f-delivered", "Delivered by", { placeholder: "Carrier or driver" })}
           <button
@@ -95,7 +96,7 @@ export function PackageForm({
             disabled={!values.vendor.trim()}
             onClick={() => onChange({ deliveredBy: sameAsVendor ? "" : values.vendor.trim() })}
             className={cx(
-              "vw-press flex min-h-10 items-center gap-2 rounded-[var(--radius-box)] border px-3 text-left text-[13px] disabled:opacity-40",
+              "vw-press flex min-h-12 items-center gap-2 rounded-[var(--radius-box)] border px-3 text-left text-[13px] disabled:opacity-40",
               sameAsVendor ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
             )}
           >
@@ -105,7 +106,9 @@ export function PackageForm({
             Same as vendor
           </button>
         </div>
-        {text("receivedBy", "f-received", "Received by", { placeholder: "Who signed" })}
+        <Field label="Received by" htmlFor="f-received" hint="optional">
+          <NameField id="f-received" big={false} required={false} placeholder="Who signed" value={values.receivedBy} onChange={(receivedBy) => onChange({ receivedBy })} />
+        </Field>
       </div>
       <Field label="PM" htmlFor="f-pm" hint="optional">
         <PmPicker id="f-pm" value={values.pm} onChange={(pm) => onChange({ pm })} />
@@ -203,7 +206,7 @@ export function PackageForm({
         {location}
         <details className="vw-details group rounded-[var(--radius-box)] border border-line bg-panel/60">
           <summary className="vw-press flex min-h-12 cursor-pointer list-none items-center justify-between px-3.5 text-[14px] text-dim lowercase">
-            more details <span className="text-[12px] text-faint">optional</span>
+            more details <span className="text-[13px] text-faint">optional</span>
           </summary>
           <div className="flex flex-col gap-4 border-t border-hair px-3.5 pt-3.5 pb-4">
             {details}

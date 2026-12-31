@@ -18,7 +18,7 @@ const VARIANTS: Record<Variant, string> = {
 export function btn(variant: Variant = "plain", big = false) {
   return cx(
     "vw-press inline-flex w-full items-center justify-center gap-2.5 rounded-[12px] px-5 font-mono lowercase select-none disabled:opacity-45",
-    big ? "min-h-14 text-[16px]" : "min-h-[50px] text-[15px]",
+    big ? "min-h-[60px] text-[17px]" : "min-h-[52px] text-[16px]",
     VARIANTS[variant],
   );
 }
@@ -55,7 +55,7 @@ export function IconButton({
       title={label}
       {...rest}
       className={cx(
-        "vw-press inline-flex size-11 shrink-0 items-center justify-center rounded-[var(--radius-box)] border border-line bg-panel text-ink active:bg-raised disabled:opacity-45",
+        "vw-press inline-flex size-12 shrink-0 items-center justify-center rounded-[var(--radius-box)] border border-line bg-panel text-ink active:bg-raised disabled:opacity-45",
         className,
       )}
     >
@@ -78,7 +78,7 @@ export function Field({ label, htmlFor, hint, children }: { label: string; htmlF
 
 /** − 3 + : a small count, sized for gloves. */
 export function Stepper({ label, value, min, max, onChange, big }: { label: string; value: number; min: number; max: number; onChange: (n: number) => void; big?: boolean }) {
-  const key = cx("vw-press flex shrink-0 items-center justify-center rounded-[10px] border border-line bg-raised text-ink disabled:opacity-35", big ? "size-14 text-[26px]" : "size-11 text-[20px]");
+  const key = cx("vw-press flex shrink-0 items-center justify-center rounded-[10px] border border-line bg-raised text-ink disabled:opacity-35", big ? "size-14 text-[26px]" : "size-12 text-[20px]");
   return (
     <div role="group" aria-label={label} className="flex items-center gap-1.5">
       <button type="button" aria-label={`Fewer ${label}`} disabled={value <= min} onClick={() => onChange(value - 1)} className={key}>

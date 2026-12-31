@@ -110,7 +110,7 @@ export function BadgesSection() {
               aria-pressed={role === r}
               onClick={() => setRole(r)}
               className={cx(
-                "vw-press flex min-h-10 flex-1 items-center justify-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
+                "vw-press flex min-h-12 flex-1 items-center justify-center gap-1.5 rounded-[8px] border px-3 text-[13px] lowercase",
                 role === r ? (r === "admin" ? "border-danger bg-danger/10 text-danger" : "border-cyan bg-cyan/10 text-cyan") : "border-line bg-panel text-dim",
               )}
             >
@@ -146,8 +146,8 @@ export function BadgesSection() {
             <li key={e.id} className="flex items-center gap-2 border-b border-hair py-1.5">
               {e.role === "admin" ? <ShieldCheck aria-hidden className="size-4 shrink-0 text-danger" /> : <IdCard aria-hidden className="size-4 shrink-0 text-cyan" />}
               <span className="min-w-0 flex-1 truncate text-[15px] text-ink">{e.name}</span>
-              {e.role === "admin" ? <span className="rounded-[4px] border border-danger/50 px-1.5 text-[11px] text-danger lowercase">admin</span> : null}
-              <button type="button" onClick={() => void show(e)} className="vw-press min-h-10 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-cyan lowercase">
+              {e.role === "admin" ? <span className="rounded-[4px] border border-danger/50 px-1.5 text-[12px] text-danger lowercase">admin</span> : null}
+              <button type="button" onClick={() => void show(e)} className="vw-press min-h-12 rounded-[8px] border border-line bg-panel px-3 text-[13px] text-cyan lowercase">
                 badge
               </button>
               <button
@@ -189,7 +189,7 @@ export function BadgesSection() {
                     aria-pressed={preview.style === o.style}
                     onClick={() => void show(preview.e, o.style)}
                     className={cx(
-                      "vw-press min-h-10 flex-1 rounded-[8px] border px-3 text-[13px] lowercase",
+                      "vw-press min-h-12 flex-1 rounded-[8px] border px-3 text-[13px] lowercase",
                       preview.style === o.style ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
                     )}
                   >
@@ -337,7 +337,7 @@ function PrintSheet({ people, initial, onClose }: { people: Employee[]; initial:
               aria-pressed={style === o.style}
               onClick={() => setStyle(o.style)}
               className={cx(
-                "vw-press min-h-10 flex-1 rounded-[8px] border px-3 text-[13px] lowercase",
+                "vw-press min-h-12 flex-1 rounded-[8px] border px-3 text-[13px] lowercase",
                 style === o.style ? "border-cyan bg-cyan/10 text-cyan" : "border-line bg-panel text-dim",
               )}
             >
@@ -359,12 +359,12 @@ function PrintSheet({ people, initial, onClose }: { people: Employee[]; initial:
                   aria-label={`Start at spot ${n}`}
                   onClick={() => setStart(n)}
                   className={cx(
-                    "vw-press flex aspect-[4/3] flex-col items-center justify-center rounded-[6px] border px-1 text-[11px] leading-tight",
+                    "vw-press flex aspect-[4/3] flex-col items-center justify-center rounded-[6px] border px-1 text-[12px] leading-tight",
                     n < start ? "border-line/50 bg-transparent text-faint line-through" : who ? "border-cyan bg-cyan/15 text-ink" : "border-line bg-panel text-dim",
                     start === n && "ring-2 ring-cyan",
                   )}
                 >
-                  <span className="code text-[12px]">{n}</span>
+                  <span className="code text-[13px]">{n}</span>
                   {who ? <span className="max-w-full truncate">{who.name}</span> : null}
                 </button>
               );
@@ -383,13 +383,13 @@ function PrintSheet({ people, initial, onClose }: { people: Employee[]; initial:
                   aria-checked={on}
                   disabled={!on && full}
                   onClick={() => toggle(p.id)}
-                  className="vw-press flex min-h-11 w-full items-center gap-3 border-b border-hair text-left disabled:opacity-40"
+                  className="vw-press flex min-h-12 w-full items-center gap-3 border-b border-hair text-left disabled:opacity-40"
                 >
                   <span className={cx("flex size-5 shrink-0 items-center justify-center rounded-[5px] border", on ? "border-cyan bg-cyan text-cyan-ink" : "border-line")}>
                     {on ? <Check className="size-3.5" strokeWidth={3} /> : null}
                   </span>
                   <span className="min-w-0 flex-1 truncate text-[15px] text-ink">{p.name}</span>
-                  {p.role === "admin" ? <span className="rounded-[4px] border border-danger/50 px-1.5 text-[11px] text-danger lowercase">admin</span> : null}
+                  {p.role === "admin" ? <span className="rounded-[4px] border border-danger/50 px-1.5 text-[12px] text-danger lowercase">admin</span> : null}
                 </button>
               </li>
             );
@@ -400,7 +400,7 @@ function PrintSheet({ people, initial, onClose }: { people: Employee[]; initial:
         <Button big variant="primary" disabled={busy || DEMO_UI || picked.length === 0} onClick={() => void print()}>
           <Printer className="size-5" /> {busy ? "Preparing…" : `print ${picked.length || ""} ${picked.length === 1 ? "badge" : "badges"}`}
         </Button>
-        <p className="text-[12px] text-faint">Print at 100% (actual size) from the tray with the Avery sheet, paper type heavy.</p>
+        <p className="text-[13px] text-faint">Print at 100% (actual size) from the tray with the Avery sheet, paper type heavy.</p>
         <Button variant="ghost" disabled={DEMO_UI} onClick={() => void renderAveryTest().then((b) => printLabel(b, "Avery 5392 alignment test", LETTER))}>
           print alignment test on plain paper
         </Button>

@@ -41,7 +41,7 @@ export function CopySql({ sql = schemaSql, label = "Copy setup SQL" }: { sql?: s
         {show ? "Hide SQL" : "Show SQL"}
       </Button>
       {show ? (
-        <textarea readOnly value={sql} className="field h-64 font-mono text-[12px] leading-snug" onFocus={(e) => e.currentTarget.select()} />
+        <textarea readOnly value={sql} className="field h-64 font-mono text-[13px] leading-snug" onFocus={(e) => e.currentTarget.select()} />
       ) : null}
     </div>
   );

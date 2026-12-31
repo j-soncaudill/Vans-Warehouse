@@ -9,6 +9,7 @@ import { Button, btn, cx, errorText, toast } from "@/components/ui";
 import { normalizeCode } from "@/lib/codes";
 import { ExceptionLogForm } from "@/routes/ExceptionLog";
 import { dockNoteForBox, dockPhotos, getDockReceipt, markDockReceived, type DockReceipt } from "@/lib/dock";
+import { rememberName } from "@/lib/names";
 import { emptyForm, type FormValues } from "@/lib/form";
 import { notifyChanged } from "@/lib/live";
 import { receivePackage, type Pkg } from "@/lib/packages";
@@ -143,6 +144,7 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
         setFromDock(null);
       }
       notifyChanged();
+      rememberName(values.receivedBy);
       saveForm(null, scope);
       await savePhotoDraft(null, "box", scope);
       await savePhotoDraft(null, "slip", scope);
@@ -157,10 +159,12 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
     }
   }
 
-  function reset() {
+  /** `sameTruck`: the next job off the same delivery keeps who brought it, who signed, and where it went. */
+  function reset(sameTruck = false) {
     setDone(null);
     // During a legacy sweep the next box is usually legacy too, from the same spot.
-    setValues((v) => (v.legacy ? { ...emptyForm(), legacy: true, legacyMonth: v.legacyMonth, location: v.location } : emptyForm()));
+    setValues((v) => (v.legacy ? { ...emptyForm(), legacy: true, legacyMonth: v.legacyMonth, location: v.location } : { ...emptyForm(), ...(sameTruck ? { vendor: v.vendor, deliveredBy: v.deliveredBy, receivedBy: v.receivedBy, location: v.location } : {}) }));
+    window.scrollTo(0, 0);
     setPhoto(null);
     setSlip(null);
     setMode("new");
@@ -185,7 +189,12 @@ export function ReceivePage({ code: incoming, dock, log }: { code?: string; dock
         <p className="mb-3 text-[13px] text-faint">{pkg.pieces.length > 1 ? `${pkg.pieces.length} pieces, each with its own label` : "put this label on the box"}</p>
         <LabelSet pkg={pkg} print />
         <div className="mt-4 flex flex-col gap-3">
-          <Button big onClick={reset}>
+          {!pkg.legacy && (values.vendor.trim() || values.deliveredBy.trim() || values.receivedBy.trim()) ? (
+            <Button big variant="primary" onClick={() => reset(true)}>
+              Same truck, next job
+            </Button>
+          ) : null}
+          <Button big onClick={() => reset()}>
             Receive another
           </Button>
           <Link to="/p/$code" params={{ code: pkg.code }} className={btn("ghost")}>

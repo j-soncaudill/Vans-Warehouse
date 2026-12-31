@@ -43,7 +43,7 @@ export function ColorChip({ tag, large }: { tag: string | null; large?: boolean 
   const hex = colorHex(tag);
   if (!hex || !tag) return null;
   return (
-    <span className={cx("inline-flex items-center gap-2 lowercase", large ? "text-[14px]" : "text-[12px] text-dim")}>
+    <span className={cx("inline-flex items-center gap-2 lowercase", large ? "text-[14px]" : "text-[13px] text-dim")}>
       {large ? <span className="text-dim">color tag</span> : null}
       <span aria-hidden className={cx("inline-block rounded-[2px]", large ? "size-2.5" : "size-2")} style={{ background: hex }} />
       {tag}
@@ -52,12 +52,12 @@ export function ColorChip({ tag, large }: { tag: string | null; large?: boolean 
 }
 
 export function DamageChip() {
-  return <span className="text-[12px] text-danger">!damaged</span>;
+  return <span className="text-[13px] text-danger">!damaged</span>;
 }
 
 /** Here before Floorcast, so missing details are expected. */
 export function LegacyChip() {
-  return <span className="text-[12px] text-amber">legacy</span>;
+  return <span className="text-[13px] text-amber">legacy</span>;
 }
 
 /** "7 pieces", or "5 of 7 here" once some have gone. */
@@ -66,7 +66,7 @@ export function PiecesChip({ pkg, out }: { pkg: Pkg; out?: boolean }) {
   const all = pkg.pieces.length;
   const n = out ? piecesOut(pkg).length : piecesHere(pkg).length;
   return (
-    <span className={cx("rounded-[5px] border px-1.5 py-px text-[12px] tabular-nums", n === all ? "border-line text-dim" : "border-amber/50 text-amber")}>
+    <span className={cx("rounded-[5px] border px-1.5 py-px text-[13px] tabular-nums", n === all ? "border-line text-dim" : "border-amber/50 text-amber")}>
       {n === all ? `${all} pieces` : `${n} of ${all} ${out ? "out" : "here"}`}
     </span>
   );
@@ -89,7 +89,7 @@ export function PackageCard({ pkg, select, asOut }: { pkg: Pkg; select?: { on: b
         <span className="flex min-w-0 flex-1 flex-col gap-[3px]">
           <span className="flex items-baseline justify-between gap-2">
             <span className="truncate font-sans text-[17px] font-semibold text-white">{pkg.jobName}</span>
-            <span className="shrink-0 text-[12px] text-faint">{when}</span>
+            <span className="shrink-0 text-[13px] text-faint">{when}</span>
           </span>
           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[13px]">
             <span className="text-cyan">{pkg.code}</span>
@@ -98,14 +98,14 @@ export function PackageCard({ pkg, select, asOut }: { pkg: Pkg; select?: { on: b
             {pkg.damaged ? <DamageChip /> : null}
             {pkg.legacy ? <LegacyChip /> : null}
             {at.length && !out ? (
-              <span className="inline-flex items-center gap-1 text-[12px] text-dim">
+              <span className="inline-flex items-center gap-1 text-[13px] text-dim">
                 <MapPin aria-hidden className="size-3" />
                 {at.join(" + ").toLowerCase()}
               </span>
             ) : null}
           </span>
           {items.length ? <span className="truncate text-[13px] text-ink">{items.join(", ")}</span> : null}
-          {line.some(Boolean) ? <span className="truncate text-[12px] text-dim">{line.filter(Boolean).join(" · ")}</span> : null}
+          {line.some(Boolean) ? <span className="truncate text-[13px] text-dim">{line.filter(Boolean).join(" · ")}</span> : null}
         </span>
   );
   return (

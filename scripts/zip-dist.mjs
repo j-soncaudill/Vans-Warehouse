@@ -8,7 +8,7 @@ import { loadEnv } from "vite";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const dist = path.join(root, "dist");
-const REQUIRED = ["index.html", "app.js", "app.css", "_redirects", "_headers"];
+const REQUIRED = ["index.html", "app.js", "app.css", "_redirects", "_headers", "version.json"];
 const files = readdirSync(dist);
 // A failed check must never leave an older (maybe broken) dist.zip behind to upload by mistake.
 rmSync(path.join(root, "dist.zip"), { force: true });
@@ -22,6 +22,7 @@ for (const f of REQUIRED) if (!files.includes(f)) fail(`dist/${f} is missing.`);
 if (readFileSync(path.join(dist, "_redirects"), "utf8") !== "/*    /index.html    200\n") fail("dist/_redirects is not the SPA rule.");
 
 const js = readFileSync(path.join(dist, "app.js"), "utf8");
+if (!js.includes(JSON.parse(readFileSync(path.join(dist, "version.json"), "utf8")).builtAt)) fail("version.json doesn't match app.js, so scanners would keep reloading. Build again.");
 const html = readFileSync(path.join(dist, "index.html"), "utf8");
 const all = js + html + readFileSync(path.join(dist, "app.css"), "utf8");
 

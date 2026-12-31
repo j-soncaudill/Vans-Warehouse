@@ -1,4 +1,6 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { NameField } from "@/components/NameField";
+import { rememberName } from "@/lib/names";
 import { Link, useNavigate, useRouter } from "@tanstack/react-router";
 import { ArrowRight, Boxes, Camera, Check, FileText, MapPin, Pencil, Trash2, Undo2 } from "lucide-react";
 import { LocationPicker } from "@/components/LocationPicker";
@@ -165,18 +167,18 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
   }
 
   return (
-    <article className="flex flex-col gap-5">
+    <article className="flex flex-col gap-5 pb-20">
       <div className="-mt-1 flex items-center gap-2">
         <BackButton onClick={back} />
         <span className="flex-1" />
-        <span className="text-[12px] text-faint">recv {receivedText(pkg)}</span>
+        <span className="text-[13px] text-faint">recv {receivedText(pkg)}</span>
       </div>
 
       <div
         className={
           onFloor
-            ? "self-start rounded-[6px] border border-cyan bg-cyan/10 px-2 py-0.5 text-[12px] text-cyan uppercase"
-            : "self-start rounded-[6px] border border-line bg-raised px-2 py-0.5 text-[12px] text-ink"
+            ? "self-start rounded-[6px] border border-cyan bg-cyan/10 px-2 py-0.5 text-[13px] text-cyan uppercase"
+            : "self-start rounded-[6px] border border-line bg-raised px-2 py-0.5 text-[13px] text-ink"
         }
       >
         {onFloor ? (multi && here.length < pkg.pieces.length ? `On the floor · ${here.length} of ${pkg.pieces.length} here` : multi ? `On the floor · ${pkg.pieces.length} pieces` : "On the floor") : `Checked out · ${pkg.checkedOutTo ?? "?"} · ${stamp(pkg.checkedOutAt)}`}
@@ -215,9 +217,9 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
       <section aria-label="Location" className="flex items-center gap-3 rounded-[12px] border border-line bg-panel px-3.5 py-3">
         <MapPin className="size-5 shrink-0 text-cyan" strokeWidth={2} />
         <div className="flex min-w-0 flex-1 flex-col">
-          <span className="text-[11px] text-faint lowercase">last known location</span>
+          <span className="text-[12px] text-faint lowercase">last known location</span>
           <span className="font-sans text-[17px] leading-tight font-semibold text-white">{places(pkg).join(" + ") || "Not set"}</span>
-          {pkg.locationAt && places(pkg).length < 2 ? <span className="text-[12px] text-dim">marked {ago(pkg.locationAt)}</span> : null}
+          {pkg.locationAt && places(pkg).length < 2 ? <span className="text-[13px] text-dim">marked {ago(pkg.locationAt)}</span> : null}
         </div>
         <Button className="w-auto! shrink-0 px-4" disabled={busy || gone.length > 0} onClick={() => openSheet(setMoving)}>
           {some ? `Move ${picked.length}` : "Move"}
@@ -229,7 +231,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
           <div className="flex items-center justify-between gap-2">
             <span className="section-label">pieces{here.length ? " · tick the ones you're taking or moving" : ""}</span>
             {picked.length ? (
-              <button type="button" onClick={() => setTicked(new Set())} className="vw-press min-h-8 px-2 text-[13px] text-cyan">
+              <button type="button" onClick={() => setTicked(new Set())} className="vw-press min-h-12 px-2 text-[13px] text-cyan">
                 clear
               </button>
             ) : null}
@@ -262,7 +264,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                           disabled={busy}
                           onClick={() => setReturning(x.n)}
                           aria-label={`Return piece ${x.n} to the floor`}
-                          className="vw-press flex min-h-10 shrink-0 items-center gap-1.5 rounded-[8px] border border-line px-2.5 text-[13px] text-ink"
+                          className="vw-press flex min-h-12 shrink-0 items-center gap-1.5 rounded-[8px] border border-line px-2.5 text-[13px] text-ink"
                         >
                           <Undo2 aria-hidden className="size-4" /> return
                         </button>
@@ -307,16 +309,6 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         </Button>
       ) : null}
 
-      {gone.length ? null : onFloor ? (
-        <Button big variant="primary" disabled={busy} onClick={() => openSheet(setCheckout)}>
-          {!multi ? "Check out" : picked.length ? `Check out ${nPicked === 1 ? `piece ${picked[0].n}` : `${nPicked} pieces`}` : `Check out ${here.length === 1 ? "the last piece" : `all ${here.length} here`}`}
-        </Button>
-      ) : admin ? (
-        <Button big variant="primary" disabled={busy} onClick={() => setReturning("all")}>
-          <Undo2 className="size-5" /> {multi ? `Return all ${pkg.pieces.length} to floor` : "Return to floor"}
-        </Button>
-      ) : null}
-
       <dl className="m-0 border-t border-hair">
         <Row label="Received" value={pkg.legacy ? `${receivedText(pkg)} · here before Floorcast` : stamp(pkg.receivedAt)} />
         <Row label="PO number" value={pkg.poNumber && <span className="code">{pkg.poNumber}</span>} />
@@ -346,7 +338,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                 <img src={slipThumb ?? slipFull} alt="Packing slip" className="size-full object-cover" />
               </button>
             ) : (
-              <span className="flex size-24 shrink-0 items-center justify-center rounded-[8px] border border-dashed border-line text-center text-[11px] text-faint">
+              <span className="flex size-24 shrink-0 items-center justify-center rounded-[8px] border border-dashed border-line text-center text-[12px] text-faint">
                 no slip photo
               </span>
             )}
@@ -398,7 +390,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                         </>
                       )}
                     </span>
-                    <span className="text-[12px] text-dim">
+                    <span className="text-[13px] text-dim">
                       {(() => {
                         const ns = h.type === "custody" ? h.pieces : h.piece ? [h.piece] : [];
                         return ns.length ? <span className="text-cyan">{ns.length === 1 ? ["piece", ns[0], itemName(pkg, ns[0])].filter(Boolean).join(" ") : `pieces ${ranges(ns)}`} · </span> : null;
@@ -543,6 +535,22 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         />
       ) : null}
       {slipViewer && slipFull ? <PhotoViewer src={slipFull} alt={`Packing slip for ${pkg.jobName}`} onClose={() => setSlipViewer(false)} /> : null}
+      {/* Always in reach: the entry scrolls behind it. */}
+      {gone.length || (!onFloor && !admin) ? null : (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(92px+env(safe-area-inset-bottom))] z-20 px-4">
+          <div className="pointer-events-auto mx-auto max-w-2xl rounded-[12px] bg-bg shadow-[0_0_0_4px_rgb(5_8_10/0.85),0_-14px_28px_10px_rgb(5_8_10/0.7)]">
+            {onFloor ? (
+        <Button big variant="primary" disabled={busy} onClick={() => openSheet(setCheckout)}>
+          {!multi ? "Check out" : picked.length ? `Check out ${nPicked === 1 ? `piece ${picked[0].n}` : `${nPicked} pieces`}` : `Check out ${here.length === 1 ? "the last piece" : `all ${here.length} here`}`}
+        </Button>
+      ) : admin ? (
+        <Button big variant="primary" disabled={busy} onClick={() => setReturning("all")}>
+          <Undo2 className="size-5" /> {multi ? `Return all ${pkg.pieces.length} to floor` : "Return to floor"}
+        </Button>
+      ) : null}
+          </div>
+        </div>
+      )}
     </article>
   );
 }
@@ -606,7 +614,9 @@ function CheckoutSheet({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (who.trim()) onConfirm(who.trim());
+          if (!who.trim()) return;
+          rememberName(who);
+          onConfirm(who.trim());
         }}
         className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
       >
@@ -617,17 +627,7 @@ function CheckoutSheet({
         <label htmlFor="taken-by" className="font-sans text-[28px] leading-tight font-bold tracking-[-0.02em]">
           Checked out by:
         </label>
-        <input
-          id="taken-by"
-          autoFocus
-          required
-          maxLength={80}
-          autoComplete="off"
-          className="field h-14 text-[17px]"
-          placeholder="Sign your name"
-          value={who}
-          onChange={(e) => setWho(e.target.value)}
-        />
+        <NameField id="taken-by" autoFocus value={who} onChange={setWho} />
         <span className="flex-1" />
         <Button big variant="primary" type="submit" disabled={busy || !who.trim()}>
           {busy ? "Saving…" : "Check out"}
@@ -663,7 +663,9 @@ function ReturnSheet({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (ready) onConfirm(to.trim(), who.trim());
+          if (!ready) return;
+          rememberName(who);
+          onConfirm(to.trim(), who.trim());
         }}
         className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
       >
@@ -676,7 +678,7 @@ function ReturnSheet({
         <label htmlFor="returned-by" className="mt-2 font-sans text-[20px] leading-tight font-bold tracking-[-0.02em]">
           Brought back by:
         </label>
-        <input id="returned-by" required maxLength={80} autoComplete="off" className="field h-14 text-[17px]" value={who} onChange={(e) => setWho(e.target.value)} />
+        <NameField id="returned-by" value={who} onChange={setWho} />
         <span className="flex-1" />
         <Button big variant="primary" type="submit" disabled={busy || !ready}>
           {busy ? "Saving…" : "Back on the floor"}
@@ -710,7 +712,9 @@ function MoveSheet({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          if (ready) onConfirm(to.trim(), who.trim());
+          if (!ready) return;
+          rememberName(who);
+          onConfirm(to.trim(), who.trim());
         }}
         className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
       >
@@ -725,16 +729,7 @@ function MoveSheet({
         <label htmlFor="moved-by" className="mt-2 font-sans text-[20px] leading-tight font-bold tracking-[-0.02em]">
           Moved by:
         </label>
-        <input
-          id="moved-by"
-          required
-          maxLength={80}
-          autoComplete="off"
-          className="field h-14 text-[17px]"
-          placeholder="Sign your name"
-          value={who}
-          onChange={(e) => setWho(e.target.value)}
-        />
+        <NameField id="moved-by" value={who} onChange={setWho} />
         <span className="flex-1" />
         <Button big variant="primary" type="submit" disabled={busy || !ready}>
           {busy ? "Saving…" : "Save location"}

@@ -30,7 +30,7 @@ self.addEventListener("fetch", (event) => {
   const req = event.request;
   if (req.method !== "GET") return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin || url.pathname === "/sw.js") return;
+  if (url.origin !== self.location.origin || url.pathname === "/sw.js" || url.pathname === "/version.json") return;
   // The safety manual (/safety/) is its own page, not the app: never cache it as the app shell.
   if (url.pathname === "/safety" || url.pathname.startsWith("/safety/")) return;
   event.respondWith(

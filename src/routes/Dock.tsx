@@ -31,7 +31,7 @@ export function DockWaiting() {
             Exception log · {data.length} waiting
           </span>
         </span>
-        <span className="font-mono text-[12px] text-cyan lowercase">{open ? "hide" : "show"}</span>
+        <span className="font-mono text-[13px] text-cyan lowercase">{open ? "hide" : "show"}</span>
       </button>
       {open ? (
         <div className="mt-3 flex flex-col gap-3">
@@ -81,7 +81,7 @@ function DockCard({ r }: { r: DockReceipt }) {
               className="vw-press flex flex-col items-center gap-1"
             >
               {src ? <img src={src} alt={alt} className="size-20 rounded-[8px] border border-line object-cover" /> : <span className="size-20 rounded-[8px] border border-line" />}
-              <span className="text-[11px] text-faint">{alt.toLowerCase()}</span>
+              <span className="text-[12px] text-faint">{alt.toLowerCase()}</span>
             </button>
           );
         })}

@@ -22,7 +22,7 @@ export function ItemNames({ count, names, onChange, startOpen = false }: { count
     <div className="flex flex-col overflow-hidden rounded-[12px] border border-line bg-panel">
       <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="vw-press flex min-h-12 items-center justify-between gap-3 px-3.5 text-left text-[14px] text-ink lowercase">
         {count > 1 ? "Name each item" : "Name the item"}
-        <span className="flex items-center gap-2 text-[12px] text-faint">
+        <span className="flex items-center gap-2 text-[13px] text-faint">
           {named ? `${named} of ${count} named` : "optional"}
           <ChevronDown aria-hidden className={cx("size-4 transition-transform", open && "rotate-180")} />
         </span>
@@ -53,7 +53,7 @@ export function ItemNames({ count, names, onChange, startOpen = false }: { count
                   }}
                 />
                 {i > 0 && !name && rows[i - 1].trim() ? (
-                  <button type="button" aria-label={`Item ${i + 1} same as above`} onClick={() => set(i, rows[i - 1])} className="vw-press min-h-11 shrink-0 rounded-[8px] border border-line px-2.5 text-[12px] text-dim">
+                  <button type="button" aria-label={`Item ${i + 1} same as above`} onClick={() => set(i, rows[i - 1])} className="vw-press min-h-12 shrink-0 rounded-[8px] border border-line px-2.5 text-[13px] text-dim">
                     same
                   </button>
                 ) : null}

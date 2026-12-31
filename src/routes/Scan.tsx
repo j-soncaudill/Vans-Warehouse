@@ -66,7 +66,7 @@ export function ScanPage() {
       </button>
 
       <Link to="/scan/batch" className={cx(btn("plain"), "mt-3")}>
-        <ListChecks className="size-[18px]" /> Scan several · check out together
+        <ListChecks className="size-[18px]" /> Scan several boxes
       </Link>
 
       <form onSubmit={submit} className="mt-7 flex flex-col gap-2.5">
@@ -111,14 +111,14 @@ export function ScanPage() {
 
 type Note = { text: string; tone: "ok" | "warn" };
 
-/** Scan several stickers in a row (camera or handheld scanner), then check them all out to one person. */
+/** Scan several stickers in a row (camera or handheld scanner), then check them all out to one person, or move them all to one place. */
 export function BatchScanPage() {
   const navigate = useNavigate();
   const [list, setList] = useState<BatchItem[]>([]);
   const [camera, setCamera] = useState(true);
   const [note, setNote] = useState<Note | null>(null);
   const [typed, setTyped] = useState("");
-  const [sheet, setSheet] = useState(false);
+  const [sheet, setSheet] = useState<"out" | "move" | null>(null);
   const listRef = useRef(list);
   listRef.current = list;
 
@@ -187,13 +187,13 @@ export function BatchScanPage() {
             <li key={p.code} className="flex items-center gap-3 border-b border-hair py-2.5">
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate font-sans text-[16px] font-semibold text-white">{p.jobName}</span>
-                <span className="code text-[12px] text-cyan">{p.code}</span>
+                <span className="code text-[13px] text-cyan">{p.code}</span>
               </span>
               <button
                 type="button"
                 aria-label={`Remove ${p.code} from the list`}
                 onClick={() => setList((cur) => cur.filter((x) => x.code !== p.code))}
-                className="vw-press flex size-11 items-center justify-center rounded-[8px] border border-line text-dim"
+                className="vw-press flex size-12 items-center justify-center rounded-[8px] border border-line text-dim"
               >
                 <X className="size-4" />
               </button>
@@ -203,8 +203,11 @@ export function BatchScanPage() {
       ) : null}
 
       <div className="mt-5 flex flex-col gap-2">
-        <Button big variant="primary" disabled={!list.length} onClick={() => setSheet(true)}>
+        <Button big variant="primary" disabled={!list.length} onClick={() => setSheet("out")}>
           Check out {count}
+        </Button>
+        <Button big disabled={!list.length} onClick={() => setSheet("move")}>
+          Move {count}
         </Button>
         <Button variant="ghost" onClick={() => void navigate({ to: "/scan" })}>
           Back to scan
@@ -232,13 +235,14 @@ export function BatchScanPage() {
       ) : null}
       {sheet ? (
         <BatchCheckoutSheet
+          move={sheet === "move"}
           pkgs={list}
-          onCancel={() => setSheet(false)}
+          onCancel={() => setSheet(null)}
           onDone={() => {
-            setSheet(false);
+            setSheet(null);
             setList([]);
             setNote(null);
-            void navigate({ to: "/out" });
+            void navigate({ to: sheet === "move" ? "/" : "/out" });
           }}
         />
       ) : null}
