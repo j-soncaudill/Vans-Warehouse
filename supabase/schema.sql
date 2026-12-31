@@ -216,9 +216,10 @@ create policy "vw_files_update" on storage.objects
   using (bucket_id in ('barcodes', 'package-photos'))
   with check (bucket_id in ('barcodes', 'package-photos'));
 
+-- Photos can't be deleted from the website (migrations/012_history.sql).
 create policy "vw_files_delete" on storage.objects
   for delete to anon, authenticated
-  using (bucket_id in ('barcodes', 'package-photos'));
+  using (bucket_id = 'barcodes');
 
 commit;
 

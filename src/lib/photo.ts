@@ -106,24 +106,14 @@ export async function uploadPhoto(code: string, photo: CapturedPhoto, kind: Phot
   const a = await bucket.upload(photoPath, photo.full, opts);
   if (a.error) throw storageError(a.error);
   const b = await bucket.upload(thumbPath, photo.thumb, opts);
-  if (b.error) {
-    await bucket.remove([photoPath]);
-    throw storageError(b.error);
-  }
+  if (b.error) throw storageError(b.error);
   return { photoPath, thumbPath };
 }
 
-/** Box photos live in <code>/, packing slips in slips/<code>/, so replacing one never touches the other. */
+/** Box photos live in <code>/, packing slips in slips/<code>/, so replacing one never touches the other.
+ *  Old photos are kept: the website isn't allowed to delete any (migrations/012), so nobody can wipe them. */
 export function photoDir(code: string, kind: PhotoKind = "box"): string {
   return kind === "slip" ? `slips/${code}` : code;
-}
-
-export async function removePhotoFiles(code: string, keep: string[] = [], kind: PhotoKind = "box"): Promise<void> {
-  const bucket = sb().storage.from(PHOTOS_BUCKET);
-  const dir = photoDir(code, kind);
-  const { data } = await bucket.list(dir, { limit: 100 });
-  const paths = (data ?? []).filter((f) => f.id !== null).map((f) => `${dir}/${f.name}`).filter((p) => !keep.includes(p));
-  if (paths.length) await bucket.remove(paths);
 }
 
 export function storageError(error: { message?: string }): Error {

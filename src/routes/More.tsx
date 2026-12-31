@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Archive, Download, Lock, QrCode, ShieldCheck, Upload } from "lucide-react";
+import { Archive, Download, Lock, QrCode, ShieldCheck, Undo2, Upload } from "lucide-react";
 import { useNavigate } from "@tanstack/react-router";
 import { useRole } from "@/lib/role";
 import { AlertsSection } from "@/components/Alerts";
@@ -10,6 +10,8 @@ import { PageTitle } from "@/components/Shell";
 import { Button, Confirm, cx, errorText, toast } from "@/components/ui";
 import { buildBackup, restoreBackup } from "@/lib/backup";
 import { notifyChanged } from "@/lib/live";
+import { listRemoved, putBack, type Removed } from "@/lib/packages";
+import { ago } from "@/lib/time";
 import { stationPayload, stationToken } from "@/lib/returns";
 import { renderAppPoster, renderStationPoster } from "@/lib/posterArt";
 import { downloadBlob } from "@/lib/sticker";
@@ -116,7 +118,8 @@ function AdminMore({ onSwitch }: { onSwitch: () => void }) {
       const r = await buildBackup((d, t) => setExporting(`${d} of ${t}`));
       if (r.count === 0) toast("Nothing to back up yet.");
       downloadBlob(r.blob, r.filename);
-      toast(`Backup saved: ${r.count} package${r.count === 1 ? "" : "s"}.`);
+      if (r.missing.length) toast(`Backup saved, but ${r.missing.length} photo${r.missing.length === 1 ? "" : "s"} wouldn't download. MISSING.txt in the zip lists them. Try again on better signal.`, "error");
+      else toast(`Backup saved: ${r.count} package${r.count === 1 ? "" : "s"}, with everything in it.`);
     } catch (err) {
       toast(errorText(err, "Backup failed."), "error");
     } finally {
@@ -130,7 +133,7 @@ function AdminMore({ onSwitch }: { onSwitch: () => void }) {
     try {
       const r = await restoreBackup(restoreFile, (d, t) => setRestoring(`${d} of ${t}`));
       notifyChanged();
-      toast(`Restored ${r.restored} package${r.restored === 1 ? "" : "s"}${r.skipped ? `, skipped ${r.skipped}` : ""}.`);
+      toast(`Restored ${r.restored} package${r.restored === 1 ? "" : "s"}${r.skipped ? `, skipped ${r.skipped}` : ""}${r.badgesRestored ? `, ${r.badgesRestored} badges` : ""}${r.exceptionsRestored ? `, ${r.exceptionsRestored} exceptions` : ""}.`);
     } catch (err) {
       toast(errorText(err, "Restore failed."), "error");
     } finally {
@@ -177,6 +180,11 @@ function AdminMore({ onSwitch }: { onSwitch: () => void }) {
             <Button big variant="primary" disabled={!!exporting || DEMO_UI} onClick={() => void doExport()}>
               <Archive className="size-5" /> {exporting ? `Packing ${exporting}` : "Export backup"}
             </Button>
+            <p className="text-[14px] text-dim">Has everyone's badges in it. Keep it somewhere private.</p>
+          </Section>
+
+          <Section title="Removed boxes">
+            <RemovedSection />
           </Section>
 
           <Section title="Restore">
@@ -262,6 +270,59 @@ function AdminMore({ onSwitch }: { onSwitch: () => void }) {
         />
       ) : null}
     </div>
+  );
+}
+
+/** Boxes removed by mistake come back as they were, with their pieces, history and photos. */
+function RemovedSection() {
+  const [list, setList] = useState<Removed[] | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function run(fn: () => Promise<unknown>, failed: string) {
+    setBusy(true);
+    try {
+      await fn();
+      setList(await listRemoved());
+    } catch (err) {
+      toast(errorText(err, failed), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (!list)
+    return (
+      <Button disabled={busy} onClick={() => void run(async () => undefined, "Could not load the removed boxes.")}>
+        <Undo2 className="size-[18px]" /> {busy ? "Loading…" : "Show removed boxes"}
+      </Button>
+    );
+  if (!list.length) return <p className="text-[15px] text-dim">Nothing removed.</p>;
+  return (
+    <ul className="m-0 flex list-none flex-col gap-2 p-0">
+      {list.map((r) => (
+        <li key={r.id} className="flex items-center gap-3 rounded-[12px] border border-line bg-panel py-2.5 pr-2.5 pl-3.5">
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="font-sans text-[16px] leading-tight font-semibold break-words text-white">{r.jobName}</span>
+            <span className="text-[13px] text-dim">
+              <span className="code text-cyan">{r.code}</span>
+              {r.pieces > 1 ? ` · ${r.pieces} pieces` : ""} · removed {ago(r.removedAt)}
+            </span>
+          </span>
+          <Button
+            className="w-auto! shrink-0 px-4"
+            disabled={busy}
+            aria-label={`Put back ${r.jobName} ${r.code}`}
+            onClick={() =>
+              void run(async () => {
+                await putBack(r.id);
+                notifyChanged();
+                toast(`${r.jobName} is back.`);
+              }, "Could not put it back.")
+            }
+          >
+            Put back
+          </Button>
+        </li>
+      ))}
+    </ul>
   );
 }
 

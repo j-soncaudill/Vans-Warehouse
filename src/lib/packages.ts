@@ -1,13 +1,13 @@
 import { isPlausibleCode, mintCode, normalizeCode } from "@/lib/codes";
 import { formToRow, type FormValues } from "@/lib/form";
 import { cleanLocation, moveRow } from "@/lib/locations";
-import { removePhotoFiles, uploadPhoto, type CapturedPhoto } from "@/lib/photo";
+import { uploadPhoto, type CapturedPhoto } from "@/lib/photo";
 import { labelsFor, stickerPath, uploadSticker } from "@/lib/sticker";
 import { notifyChanged } from "@/lib/live";
 import { clampPieces, cleanNames, isMulti, parsePiece, places, rollup, stateOf, withCheckout, withMove, type Piece } from "@/lib/pieces";
 import * as offline from "@/lib/offline";
 import type { CheckoutOp, MoveOp, Op, ReceiveOp } from "@/lib/offline";
-import { BARCODES_BUCKET, PHOTOS_BUCKET, isTableMissing, sb } from "@/lib/supabase";
+import { BARCODES_BUCKET, allRows, isTableMissing, sb } from "@/lib/supabase";
 
 export type PkgStatus = "on_floor" | "checked_out";
 
@@ -139,6 +139,16 @@ function fail(error: { message?: string; code?: string } | null, fallback: strin
   throw new Error(error?.message || fallback);
 }
 
+/** Straight from the database, all of them, or an error. A backup must never quietly use a saved list. */
+export async function fetchPackages(status: PkgStatus | "all"): Promise<Pkg[]> {
+  const rows = await allRows<PkgRow>((from, to) => {
+    let q = sb().from("packages").select(COLUMNS, { count: "exact" });
+    if (status !== "all") q = q.eq("status", status);
+    return q.order(status === "checked_out" ? "checked_out_at" : "received_at", { ascending: false }).order("id").range(from, to);
+  });
+  return rows.map(mapRow);
+}
+
 export async function listPackages(status: PkgStatus | "all"): Promise<Pkg[]> {
   await offline.loaded;
   // No signal: the list as this phone last saw it, plus anything done offline.
@@ -148,15 +158,13 @@ export async function listPackages(status: PkgStatus | "all"): Promise<Pkg[]> {
     throw new Error("No signal, and this phone hasn't loaded the list yet.");
   };
   if (offline.isOffline()) return fallback();
-  let q = sb().from("packages").select(COLUMNS);
-  if (status !== "all") q = q.eq("status", status);
-  q = status === "checked_out" ? q.order("checked_out_at", { ascending: false }) : q.order("received_at", { ascending: false });
-  const { data, error } = await q;
-  if (error) {
+  let list: Pkg[];
+  try {
+    list = await fetchPackages(status);
+  } catch (error) {
     if (offline.isNetworkError(error)) return fallback();
-    fail(error, "Could not load the list.");
+    fail(error as { message?: string; code?: string }, "Could not load the list.");
   }
-  const list = ((data ?? []) as PkgRow[]).map(mapRow);
   offline.rememberList(status, list);
   return offline.withPending(list, status);
 }
@@ -407,11 +415,7 @@ export async function replacePhoto(code: string, photo: CapturedPhoto): Promise<
   if (current.status !== "on_floor") throw new Error("Photos are locked after checkout.");
   const paths = await uploadPhoto(code, photo);
   const pkg = await update(code, { photo_path: paths.photoPath, thumb_path: paths.thumbPath }, "on_floor");
-  if (!pkg) {
-    await sb().storage.from(PHOTOS_BUCKET).remove([paths.photoPath, paths.thumbPath]);
-    throw new Error("Photos are locked after checkout.");
-  }
-  await removePhotoFiles(code, [paths.photoPath, paths.thumbPath]).catch(() => undefined);
+  if (!pkg) throw new Error("Photos are locked after checkout.");
   return pkg;
 }
 
@@ -419,11 +423,7 @@ export async function replacePhoto(code: string, photo: CapturedPhoto): Promise<
 export async function replaceSlipPhoto(code: string, photo: CapturedPhoto): Promise<Pkg> {
   const paths = await uploadPhoto(code, photo, "slip");
   const pkg = await update(code, { slip_photo_path: paths.photoPath, slip_thumb_path: paths.thumbPath });
-  if (!pkg) {
-    await sb().storage.from(PHOTOS_BUCKET).remove([paths.photoPath, paths.thumbPath]);
-    throw new Error("That package is gone.");
-  }
-  await removePhotoFiles(code, [paths.photoPath, paths.thumbPath], "slip").catch(() => undefined);
+  if (!pkg) throw new Error("That package is gone.");
   return pkg;
 }
 
@@ -558,26 +558,42 @@ async function moveNow(code: string, from: string | null, place: string, who: st
   return pkg;
 }
 
-/** Puts a box, one piece, or a whole delivery back. With `heldBy`, only if that person still has it. */
-export async function returnToFloor(code: string, heldBy?: string): Promise<Pkg> {
+/**
+ * Puts a box, one piece, or a whole delivery back. `by`: who brought it, for
+ * the history. With `heldBy`, only if that person still has it.
+ */
+export async function returnToFloor(code: string, by: string | null, heldBy?: string): Promise<Pkg> {
+  const patch = { status: "on_floor", returned_by: by?.trim().slice(0, 80) || null };
   const ref = await pieceRef(code);
-  if (ref && (await updatePiece(ref, { status: "on_floor" }, "checked_out", heldBy))) return afterPiece(ref, () => offline.cachedGet(code));
-  const pkg = await update(code, { status: "on_floor" }, "checked_out", false, heldBy);
+  if (ref && (await updatePiece(ref, patch, "checked_out", heldBy))) return afterPiece(ref, () => offline.cachedGet(code));
+  const pkg = await update(code, patch, "checked_out", false, heldBy);
   if (!pkg) throw new Error(heldBy ? "That one isn't checked out to you any more." : "Already on the floor, or removed.");
   return pkg;
+}
+
+/** Brought back, and where it was put. */
+export async function bringBack(code: string, by: string, place: string): Promise<Pkg> {
+  const pkg = await returnToFloor(code, by);
+  const to = cleanLocation(place);
+  if (!to || stateOf(pkg, code).lastLocation === to) return pkg;
+  try {
+    return await movePackage(code, to, by);
+  } catch {
+    throw new Error(`It's back on the floor, but the place didn't save. Tap Move and pick ${to}.`);
+  }
 }
 
 /** Undo at the station. A scan that hasn't been sent is just taken back, so it works with no signal. */
 export async function undoCheckOut(code: string, who: string): Promise<void> {
   if (syncing && offline.pendingCheckout(code)?.id === syncing) await syncRun;
   const op = offline.pendingCheckout(code);
-  if (!op) return void (await returnToFloor(code, who));
+  if (!op) return void (await returnToFloor(code, who, who));
   offline.drop(op.id);
   if (!op.unsure) return;
   try {
     // It was sent once without an answer. If it did save, put the box back for real.
     const now = await fetchByLabel(code);
-    if (now && isOurs(now, op)) await returnToFloor(code, who);
+    if (now && isOurs(now, op)) await returnToFloor(code, who, who);
   } catch (err) {
     await offline.enqueue(op);
     throw err;
@@ -709,15 +725,22 @@ async function syncOne(op: Op): Promise<string | null> {
   return null;
 }
 
-/** Deletes the row, its sticker, and every photo file for that code. */
+/** Takes a box off every list. The database keeps a copy, and the photos stay, so it can be put back. */
 export async function removePackage(code: string): Promise<void> {
-  const current = await getPackage(code);
   const { error } = await sb().from("packages").delete().eq("code", code);
   if (error) fail(error, "Could not remove it.");
-  await sb()
-    .storage.from(BARCODES_BUCKET)
-    .remove([current?.barcodePath || stickerPath(code)])
-    .catch(() => undefined);
-  await removePhotoFiles(code).catch(() => undefined);
-  await removePhotoFiles(code, [], "slip").catch(() => undefined);
+}
+
+export type Removed = { id: number; code: string; jobName: string; pieces: number; removedAt: string };
+
+/** Removed boxes that can be put back, newest first. */
+export async function listRemoved(): Promise<Removed[]> {
+  const { data, error } = await sb().rpc("removed_packages");
+  if (error) fail(error, "Could not load the removed boxes.");
+  return ((data ?? []) as Array<{ id: number; code: string; job_name: string; pieces: number; removed_at: string }>).map((r) => ({ id: r.id, code: r.code, jobName: r.job_name, pieces: r.pieces, removedAt: r.removed_at }));
+}
+
+export async function putBack(id: number): Promise<void> {
+  const { error } = await sb().rpc("put_back_package", { p_id: id });
+  if (error) fail(error, "Could not put it back.");
 }

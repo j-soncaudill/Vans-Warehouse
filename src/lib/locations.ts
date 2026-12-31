@@ -1,7 +1,7 @@
 import * as offline from "@/lib/offline";
 import type { MoveOp } from "@/lib/offline";
 import { parsePiece } from "@/lib/pieces";
-import { sb } from "@/lib/supabase";
+import { allRows, sb } from "@/lib/supabase";
 
 /** One-tap places. Anything else is typed in under "Other". */
 export const LOCATIONS = ["Warehouse", "Metal shop", "Conex 1", "Conex 2", "Conex 3", "Conex 4"] as const;
@@ -53,10 +53,8 @@ export async function listMoves(code: string): Promise<Move[]> {
 }
 
 export async function listAllMoves(): Promise<Array<Move & { code: string }>> {
-  const { data, error } = await sb()
-    .from("package_moves")
-    .select("id, package_code, from_location, to_location, moved_by, moved_at, piece")
-    .order("moved_at", { ascending: true });
-  if (error) throw new Error(error.message || "Could not load the location history.");
-  return ((data ?? []) as MoveRow[]).map((r) => ({ id: Number(r.id), code: r.package_code, from: r.from_location, to: r.to_location, by: r.moved_by, at: r.moved_at, piece: r.piece ?? null }));
+  const rows = await allRows<MoveRow>((from, to) =>
+    sb().from("package_moves").select("id, package_code, from_location, to_location, moved_by, moved_at, piece", { count: "exact" }).order("moved_at").order("id").range(from, to),
+  );
+  return rows.map((r) => ({ id: Number(r.id), code: r.package_code, from: r.from_location, to: r.to_location, by: r.moved_by, at: r.moved_at, piece: r.piece ?? null }));
 }

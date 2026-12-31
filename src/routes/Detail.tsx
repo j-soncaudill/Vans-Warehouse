@@ -11,9 +11,9 @@ import { BackButton, Button, Confirm, Overlay, Stepper, btn, cx, errorText, toas
 import { normalizeCode } from "@/lib/codes";
 import { formFromPkg, type FormValues } from "@/lib/form";
 import { notifyChanged, useLiveQuery } from "@/lib/live";
-import { listMoves } from "@/lib/locations";
-import { checkOut, checkOutMany, editPackage, getPackage, movePackage, removePackage, replacePhoto, replaceSlipPhoto, returnToFloor, setPieces, type Pkg } from "@/lib/packages";
-import { MAX_PIECES, cleanNames, isMulti, itemName, pieceCode, pieceTitle, piecesHere, piecesOut, places, stateOf } from "@/lib/pieces";
+import { listHistory, ranges } from "@/lib/history";
+import { checkOut, checkOutMany, editPackage, getPackage, movePackage, removePackage, replacePhoto, replaceSlipPhoto, bringBack, setPieces, type Pkg } from "@/lib/packages";
+import { MAX_PIECES, cleanNames, isMulti, itemName, pieceCode, pieceTitle, piecesHere, piecesOut, places, stateOf, takers } from "@/lib/pieces";
 import { photoUrl, type CapturedPhoto } from "@/lib/photo";
 import { ago, receivedText, stamp } from "@/lib/time";
 import { useIsAdmin } from "@/lib/role";
@@ -88,7 +88,9 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
   const [busy, setBusy] = useState(false);
   const [checkout, setCheckout] = useState(false);
   const [moving, setMoving] = useState(false);
-  const moves = useLiveQuery(`moves:${pkg.code}`, () => listMoves(pkg.code));
+  const history = useLiveQuery(`history:${pkg.code}`, () => listHistory(pkg.code));
+  // Bringing back one piece (its number), or everything that's out.
+  const [returning, setReturning] = useState<number | "all" | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [camera, setCamera] = useState(false);
   const [viewer, setViewer] = useState(false);
@@ -258,7 +260,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
                         <button
                           type="button"
                           disabled={busy}
-                          onClick={() => void act(() => returnToFloor(pieceCode(pkg.code, x.n)), `Piece ${x.n} is back on the floor.`)}
+                          onClick={() => setReturning(x.n)}
                           aria-label={`Return piece ${x.n} to the floor`}
                           className="vw-press flex min-h-10 shrink-0 items-center gap-1.5 rounded-[8px] border border-line px-2.5 text-[13px] text-ink"
                         >
@@ -310,7 +312,7 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
           {!multi ? "Check out" : picked.length ? `Check out ${nPicked === 1 ? `piece ${picked[0].n}` : `${nPicked} pieces`}` : `Check out ${here.length === 1 ? "the last piece" : `all ${here.length} here`}`}
         </Button>
       ) : admin ? (
-        <Button big variant="primary" disabled={busy} onClick={() => void act(() => returnToFloor(pkg.code), "Back on the floor.")}>
+        <Button big variant="primary" disabled={busy} onClick={() => setReturning("all")}>
           <Undo2 className="size-5" /> {multi ? `Return all ${pkg.pieces.length} to floor` : "Return to floor"}
         </Button>
       ) : null}
@@ -357,36 +359,57 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         </section>
       ) : null}
 
-      {moves.data && moves.data.length ? (
-        <section aria-label="Location history" className="flex flex-col gap-2">
-          <span className="section-label">location history</span>
+      {history.data?.length ? (
+        <section aria-label="History" className="flex flex-col gap-2">
+          <span className="section-label">history</span>
           <ol className="m-0 flex list-none flex-col p-0">
-            {moves.data.map((m, i) => (
-              <li key={m.id} className="relative flex gap-3 pb-3 pl-1">
-                <span aria-hidden className="relative mt-1.5 flex flex-col items-center">
-                  <span className={i === 0 ? "size-2 rounded-full bg-cyan shadow-[0_0_8px_var(--color-cyan)]" : "size-2 rounded-full border border-line bg-raised"} />
-                  {i < moves.data!.length - 1 ? <span className="mt-1 w-px flex-1 bg-line" /> : null}
-                </span>
-                <span className="flex min-w-0 flex-col">
-                  <span className="flex flex-wrap items-center gap-1.5 text-[14px]">
-                    {m.from ? (
-                      <>
-                        <span className="text-dim">{m.from}</span>
-                        <ArrowRight aria-label="to" className="size-3.5 text-faint" />
-                      </>
-                    ) : (
-                      <span className="text-dim">received at</span>
-                    )}
-                    <span className={i === 0 ? "text-white" : "text-ink"}>{m.to}</span>
+            {history.data.map((h, i) => {
+              const last = i === history.data!.length - 1;
+              return (
+                <li key={h.type === "move" ? `m${h.id}` : `c${h.kind}${h.who}${h.at}`} className="relative flex gap-3 pb-3 pl-1">
+                  <span aria-hidden className="relative mt-1.5 flex flex-col items-center">
+                    <span className={cx("size-2 rounded-full", h.type === "custody" && h.kind === "out" ? "bg-amber" : i === 0 ? "bg-cyan shadow-[0_0_8px_var(--color-cyan)]" : "border border-line bg-raised")} />
+                    {last ? null : <span className="mt-1 w-px flex-1 bg-line" />}
                   </span>
-                  <span className="text-[12px] text-faint">
-                    {m.piece ? <span className="text-cyan">piece {[m.piece, itemName(pkg, m.piece)].filter(Boolean).join(" ")} · </span> : null}
-                    {stamp(m.at)}
-                    {m.by ? ` · ${m.by}` : ""}
+                  <span className="flex min-w-0 flex-col">
+                    <span className={cx("flex flex-wrap items-center gap-1.5 text-[14px]", i === 0 ? "text-white" : "text-ink")}>
+                      {h.type === "custody" ? (
+                        h.kind === "out" ? (
+                          <>
+                            <span className="text-dim">checked out to</span> {h.who ?? "someone"}
+                          </>
+                        ) : (
+                          <>
+                            back on the floor
+                            {h.who ? <span className="text-dim">· brought by {h.who}</span> : null}
+                          </>
+                        )
+                      ) : (
+                        <>
+                          {h.from ? (
+                            <>
+                              <span className="text-dim">{h.from}</span>
+                              <ArrowRight aria-label="to" className="size-3.5 text-faint" />
+                            </>
+                          ) : (
+                            <span className="text-dim">received at</span>
+                          )}
+                          {h.to}
+                        </>
+                      )}
+                    </span>
+                    <span className="text-[12px] text-dim">
+                      {(() => {
+                        const ns = h.type === "custody" ? h.pieces : h.piece ? [h.piece] : [];
+                        return ns.length ? <span className="text-cyan">{ns.length === 1 ? ["piece", ns[0], itemName(pkg, ns[0])].filter(Boolean).join(" ") : `pieces ${ranges(ns)}`} · </span> : null;
+                      })()}
+                      {stamp(h.at)}
+                      {h.type === "move" && h.by ? ` · ${h.by}` : ""}
+                    </span>
                   </span>
-                </span>
-              </li>
-            ))}
+                </li>
+              );
+            })}
           </ol>
         </section>
       ) : null}
@@ -448,6 +471,22 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
         />
       ) : null}
 
+      {returning && admin ? (
+        <ReturnSheet
+          pkg={pkg}
+          which={returning === "all" ? (multi ? `all ${pkg.pieces.length} pieces` : itemName(pkg, null)) : `piece ${pieceTitle(pkg, returning)}`}
+          from={returning === "all" ? takers(pkg) : (pkg.pieces.find((x) => x.n === returning)?.checkedOutTo ?? null)}
+          place={(returning === "all" ? places(pkg)[0] : pkg.pieces.find((x) => x.n === returning)?.lastLocation) ?? ""}
+          busy={busy}
+          onCancel={() => setReturning(null)}
+          onConfirm={(to, who) =>
+            void act(() => bringBack(returning === "all" ? pkg.code : pieceCode(pkg.code, returning), who, to), returning === "all" ? "Back on the floor." : `Piece ${returning} is back on the floor.`).then((ok) => {
+              if (ok) setReturning(null);
+            })
+          }
+        />
+      ) : null}
+
       {splitting && admin ? (
         <SplitSheet
           pkg={pkg}
@@ -466,8 +505,8 @@ function Entry({ pkg, focus }: { pkg: Pkg; focus: number | null }) {
       {confirmRemove && admin ? (
         <Confirm
           title={`Remove ${pkg.code}?`}
-          body={multi ? `Deletes all ${pkg.pieces.length} pieces on every phone, with the photos. Can't be undone.` : "Deletes it on every phone, with its sticker and photos. Can't be undone."}
-          confirmLabel="Remove for good"
+          body={multi ? `Takes all ${pkg.pieces.length} pieces off every phone. An admin can put them back from Backup & setup.` : "Takes it off every phone. An admin can put it back from Backup & setup."}
+          confirmLabel="Remove"
           danger
           busy={busy}
           onCancel={() => setConfirmRemove(false)}
@@ -592,6 +631,55 @@ function CheckoutSheet({
         <span className="flex-1" />
         <Button big variant="primary" type="submit" disabled={busy || !who.trim()}>
           {busy ? "Saving…" : "Check out"}
+        </Button>
+      </form>
+    </Overlay>
+  );
+}
+
+/** Who brought it back and where it is now. Both are filled in, so usually it's one tap. */
+function ReturnSheet({
+  pkg,
+  which,
+  from,
+  place,
+  busy,
+  onCancel,
+  onConfirm,
+}: {
+  pkg: Pkg;
+  which: string | null;
+  from: string | null;
+  place: string;
+  busy: boolean;
+  onCancel: () => void;
+  onConfirm: (to: string, who: string) => void;
+}) {
+  const [to, setTo] = useState(place);
+  const [who, setWho] = useState(from ?? "");
+  const ready = to.trim() && who.trim();
+  return (
+    <Overlay title="Return to floor" onClose={onCancel} closeLabel="Cancel">
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (ready) onConfirm(to.trim(), who.trim());
+        }}
+        className="mx-auto flex w-full max-w-lg flex-1 flex-col gap-4 overflow-y-auto px-4 pt-4 pb-[max(env(safe-area-inset-bottom),16px)]"
+      >
+        <p className="text-[15px] text-dim">
+          {pkg.jobName} · <span className="code text-cyan">{pkg.code}</span>
+          {which ? <span className="block text-ink">{which}</span> : null}
+        </p>
+        <h2 className="m-0 font-sans text-[28px] leading-tight font-bold tracking-[-0.02em]">Where is it now?</h2>
+        <LocationPicker id="return-to" value={to} onChange={setTo} />
+        <label htmlFor="returned-by" className="mt-2 font-sans text-[20px] leading-tight font-bold tracking-[-0.02em]">
+          Brought back by:
+        </label>
+        <input id="returned-by" required maxLength={80} autoComplete="off" className="field h-14 text-[17px]" value={who} onChange={(e) => setWho(e.target.value)} />
+        <span className="flex-1" />
+        <Button big variant="primary" type="submit" disabled={busy || !ready}>
+          {busy ? "Saving…" : "Back on the floor"}
         </Button>
       </form>
     </Overlay>

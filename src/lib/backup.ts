@@ -1,8 +1,12 @@
 import JSZip from "jszip";
 import { isPlausibleCode, isReturnCode, normalizeCode } from "@/lib/codes";
+import { listAllDock, type DockReceipt } from "@/lib/dock";
+import { listAllCustody } from "@/lib/history";
 import { listAllMoves } from "@/lib/locations";
+import { isOffline } from "@/lib/offline";
+import { listEmployees } from "@/lib/badges";
 import { COLOR_TAGS } from "@/lib/form";
-import { listPackages, type Pkg } from "@/lib/packages";
+import { fetchPackages, type Pkg } from "@/lib/packages";
 import { MAX_PIECES, cleanNames, isMulti, namesOf, piecesOut } from "@/lib/pieces";
 import { dataUrlToBlob, photoFromFile, uploadPhoto } from "@/lib/photo";
 import { labelsFor, renderSticker, stickerPath } from "@/lib/sticker";
@@ -19,6 +23,9 @@ import { BARCODES_BUCKET, PHOTOS_BUCKET, sb } from "@/lib/supabase";
  *   moves.json      location history, oldest first
  *   returns.json    every return (and returns.csv)
  *   return-photos/<code>.jpg
+ *   history.json    who had each box, and when it came back
+ *   exceptions.json every exception log entry, with exception-photos/<id>.jpg and <id>-slip.jpg
+ *   badges.json     everyone's badge. These QR codes work, so the zip is private.
  */
 export const CSV_COLUMNS = [
   "code",
@@ -82,12 +89,23 @@ export function backupName(now = new Date()): string {
 
 async function download(bucket: string, path: string | null): Promise<Blob | null> {
   if (!path) return null;
-  const { data, error } = await sb().storage.from(bucket).download(path);
-  return !error && data && data.size > 0 ? data : null;
+  for (let i = 0; i < 2; i += 1) {
+    const { data, error } = await sb().storage.from(bucket).download(path);
+    if (!error && data && data.size > 0) return data;
+  }
+  return null;
 }
 
 export async function buildBackup(onProgress?: (done: number, total: number) => void) {
-  const packages = await listPackages("all");
+  if (isOffline()) throw new Error("No signal. A backup needs a connection.");
+  const packages = await fetchPackages("all");
+  /** Photos that should be in here but wouldn't download. */
+  const missing: string[] = [];
+  const photoOf = async (path: string | null, what: string) => {
+    const blob = await download(PHOTOS_BUCKET, path);
+    if (path && !blob) missing.push(what);
+    return blob;
+  };
   const zip = new JSZip();
   const records: BackupRecord[] = [];
   let i = 0;
@@ -102,8 +120,8 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
         if (png) zip.file(`stickers/${l.code}.png`, png);
       }
     }
-    const photo = await download(PHOTOS_BUCKET, p.photoPath);
-    const slip = await download(PHOTOS_BUCKET, p.slipPhotoPath);
+    const photo = await photoOf(p.photoPath, `${p.code} photo`);
+    const slip = await photoOf(p.slipPhotoPath, `${p.code} packing slip`);
     const stickerFile = sticker ? `stickers/${p.code}.png` : null;
     const photoFile = photo ? `photos/${p.code}.jpg` : null;
     const slipPhotoFile = slip ? `slip-photos/${p.code}.jpg` : null;
@@ -151,7 +169,7 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
   const returns = await listReturns("all");
   const returnRecords: ReturnRecord[] = [];
   for (const r of returns) {
-    const photo = await download(PHOTOS_BUCKET, r.photoPath);
+    const photo = await photoOf(r.photoPath, `${r.code} photo`);
     const photoFile = photo ? `return-photos/${r.code}.jpg` : null;
     if (photo && photoFile) zip.file(photoFile, photo);
     const { id: _id, photoPath: _p, thumbPath: _t, updatedAt: _u, ...rest } = r;
@@ -159,8 +177,24 @@ export async function buildBackup(onProgress?: (done: number, total: number) => 
   }
   zip.file("returns.json", JSON.stringify({ returns: returnRecords }, null, 2));
   zip.file("returns.csv", csvTable(RETURN_CSV_COLUMNS, returnRecords as unknown as Array<Record<string, unknown>>));
+
+  zip.file("history.json", JSON.stringify({ history: await listAllCustody() }, null, 2));
+
+  const exceptions = await listAllDock();
+  for (const e of exceptions) {
+    const photo = await photoOf(e.photoPath, `exception ${e.id} photo`);
+    const slip = await photoOf(e.slipPhotoPath, `exception ${e.id} packing slip`);
+    if (photo) zip.file(`exception-photos/${e.id}.jpg`, photo);
+    if (slip) zip.file(`exception-photos/${e.id}-slip.jpg`, slip);
+  }
+  zip.file("exceptions.json", JSON.stringify({ exceptions }, null, 2));
+
+  const badges = (await listEmployees()).map(({ name, badge, role }) => ({ name, badge, role }));
+  zip.file("badges.json", JSON.stringify({ badges }, null, 2));
+  if (missing.length) zip.file("MISSING.txt", `These photos would not download:\r\n${missing.join("\r\n")}\r\n`);
+
   const blob = await zip.generateAsync({ type: "blob", mimeType: "application/zip", compression: "DEFLATE" });
-  return { blob, filename: backupName(), count: records.length, returns: returnRecords.length };
+  return { blob, filename: backupName(), count: records.length, returns: returnRecords.length, missing };
 }
 
 const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
@@ -260,6 +294,15 @@ function fileByCode(zip: JSZip, folder: string, ext: RegExp) {
     if (ext.test(name)) map.set(normalizeCode(name.replace(ext, "")), entry);
   });
   return map;
+}
+
+const chunks = <T,>(rows: T[], size = 500): T[][] => Array.from({ length: Math.ceil(rows.length / size) }, (_, i) => rows.slice(i * size, (i + 1) * size));
+
+/** A list in one of the zip's JSON files. Empty when an older backup doesn't have it. */
+async function listIn(zip: JSZip, file: string, key: string): Promise<Array<Record<string, unknown>>> {
+  const entry = zip.file(file);
+  const list = entry ? (JSON.parse(await entry.async("string")) as Record<string, unknown>)?.[key] : null;
+  return Array.isArray(list) ? list.filter((x): x is Record<string, unknown> => !!x && typeof x === "object") : [];
 }
 
 /** Merges by code: rows in the zip overwrite rows with the same code. */
@@ -363,9 +406,69 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
       .map((m) => ({ package_code: normalizeCode(m.code as string), from_location: str(m.from, 60), to_location: str(m.to, 60), moved_by: str(m.by, 80), piece: pieceNo(m.piece), moved_at: date(m.at) ?? new Date().toISOString() }));
     const codes = [...new Set(rows.map((r) => r.package_code))];
     for (const c of codes) await sb().from("package_moves").delete().eq("package_code", c);
-    if (rows.length) {
-      const { error } = await sb().from("package_moves").insert(rows);
+    for (const some of chunks(rows)) {
+      const { error } = await sb().from("package_moves").insert(some);
       if (error) throw new Error(`Could not restore location history: ${error.message}`);
+    }
+  }
+
+  // Who had each box: only adds what isn't there.
+  const custody = (await listIn(zip, "history.json", "history"))
+    .filter((h) => typeof h.code === "string" && restoredCodes.has(normalizeCode(h.code)) && (h.kind === "out" || h.kind === "back") && date(h.at))
+    .map((h) => ({ package_code: normalizeCode(h.code as string), piece: pieceNo(h.piece), kind: h.kind as string, who: str(h.who, 80), at: h.at as string }));
+  for (const some of chunks(custody)) {
+    const { error } = await sb().from("package_events").upsert(some, { onConflict: "package_code,piece,kind,at", ignoreDuplicates: true });
+    if (error) throw new Error(`Could not restore who had each box: ${error.message}`);
+  }
+
+  // Badges only come back when there are none, so an old backup never revives a badge that was cancelled.
+  let badgesRestored = 0;
+  const badges = (await listIn(zip, "badges.json", "badges")).flatMap((b) => {
+    const name = str(b.name, 80);
+    return name && typeof b.badge === "string" && /^[A-Z0-9]{8,24}$/.test(b.badge) ? [{ name, badge: b.badge, role: b.role === "admin" ? "admin" : "crew" }] : [];
+  });
+  if (badges.length && !(await listEmployees()).length) {
+    const { error } = await sb().from("employees").insert(badges);
+    if (error) throw new Error(`Could not restore the badges: ${error.message}`);
+    badgesRestored = badges.length;
+  }
+
+  // Exceptions have no code, so who logged it and when tells them apart. Ones already here are left alone.
+  let exceptionsRestored = 0;
+  const logged = (await listIn(zip, "exceptions.json", "exceptions")) as unknown as DockReceipt[];
+  if (logged.length) {
+    const idOf = (e: DockReceipt) => `${Date.parse(e.createdAt)}|${e.loggedBy}`;
+    const here = new Set((await listAllDock()).map(idOf));
+    for (const e of logged) {
+      const by = str(e.loggedBy, 80);
+      const photo = zip.file(`exception-photos/${e.id}.jpg`);
+      if (!by || !date(e.createdAt) || !photo) {
+        skipped += 1;
+        continue;
+      }
+      if (here.has(idOf(e))) continue;
+      const put = async (entry: JSZip.JSZipObject, dir: string, kind: "box" | "slip") => uploadPhoto(dir, await photoFromFile(new Blob([await entry.async("blob")], { type: "image/jpeg" }), kind));
+      const dir = `dock/restored-${e.id}-${Date.parse(e.createdAt).toString(36)}`;
+      const box = await put(photo, dir, "box");
+      const slipEntry = zip.file(`exception-photos/${e.id}-slip.jpg`);
+      const slip = slipEntry ? await put(slipEntry, `${dir}/slip`, "slip") : null;
+      const status = e.status === "received" || e.status === "closed" ? e.status : "waiting";
+      const { error } = await sb().from("dock_receipts").insert({
+        logged_by: by,
+        note: str(e.note, 500),
+        reason: str(e.reason, 40),
+        photo_path: box.photoPath,
+        thumb_path: box.thumbPath,
+        slip_photo_path: slip?.photoPath ?? null,
+        slip_thumb_path: slip?.thumbPath ?? null,
+        status,
+        package_code: str(e.packageCode, 64),
+        closed_at: status === "waiting" ? null : date(e.closedAt),
+        created_at: e.createdAt,
+      });
+      if (error) throw new Error(`Could not restore an exception: ${error.message}`);
+      exceptionsRestored += 1;
+      files += 1;
     }
   }
 
@@ -397,5 +500,5 @@ export async function restoreBackup(file: File, onProgress?: (done: number, tota
       }
     }
   }
-  return { restored, files, skipped, returnsRestored };
+  return { restored, files, skipped, returnsRestored, badgesRestored, exceptionsRestored };
 }

@@ -1,6 +1,6 @@
 import { STATION_PREFIX, isReturnCode, mintReturnCode, normalizeCode, type ReturnType } from "@/lib/codes";
 import { type CapturedPhoto } from "@/lib/photo";
-import { IS_DEMO, PHOTOS_BUCKET, isTableMissing, sb } from "@/lib/supabase";
+import { IS_DEMO, PHOTOS_BUCKET, allRows, isTableMissing, sb } from "@/lib/supabase";
 
 export type ReturnStatus = "open" | "closed";
 
@@ -76,12 +76,16 @@ const text = (v: string | null | undefined, max: number) => {
 };
 
 export async function listReturns(status: ReturnStatus | "all"): Promise<Ret[]> {
-  let q = sb().from("returns").select(COLUMNS);
-  if (status !== "all") q = q.eq("status", status);
-  q = status === "closed" ? q.order("closed_at", { ascending: false }) : q.order("created_at", { ascending: false });
-  const { data, error } = await q;
-  if (error) fail(error, "Could not load returns.");
-  return ((data ?? []) as RetRow[]).map(mapReturn);
+  try {
+    const rows = await allRows<RetRow>((from, to) => {
+      let q = sb().from("returns").select(COLUMNS, { count: "exact" });
+      if (status !== "all") q = q.eq("status", status);
+      return q.order(status === "closed" ? "closed_at" : "created_at", { ascending: false }).order("id").range(from, to);
+    });
+    return rows.map(mapReturn);
+  } catch (error) {
+    fail(error as { message?: string; code?: string }, "Could not load returns.");
+  }
 }
 
 export async function getReturn(raw: string): Promise<Ret | null> {
@@ -156,24 +160,12 @@ export async function setReturnPhoto(code: string, photo: CapturedPhoto): Promis
   if (a.error) throw new Error("Photo did not upload. Check the signal and try again.");
   const b = await bucket.upload(thumbPath, photo.thumb, opts);
   if (b.error) throw new Error("Photo did not upload. Check the signal and try again.");
-  const before = await getReturn(code);
-  const ret = await patchReturn(code, { photo_path: photoPath, thumb_path: thumbPath });
-  const old = [before?.photoPath, before?.thumbPath].filter((p): p is string => Boolean(p));
-  if (old.length) await bucket.remove(old).catch(() => undefined);
-  return ret;
-}
-
-async function removeReturnPhotos(code: string) {
-  const bucket = sb().storage.from(PHOTOS_BUCKET);
-  const { data } = await bucket.list(photoDir(code), { limit: 1000 });
-  const paths = (data ?? []).map((f) => `${photoDir(code)}/${f.name}`);
-  if (paths.length) await bucket.remove(paths);
+  return patchReturn(code, { photo_path: photoPath, thumb_path: thumbPath });
 }
 
 export async function removeReturn(code: string): Promise<void> {
   const { error } = await sb().from("returns").delete().eq("code", code);
   if (error) fail(error, "Could not remove it.");
-  await removeReturnPhotos(code).catch(() => undefined);
 }
 
 // ------------------------------------------------------------------ station

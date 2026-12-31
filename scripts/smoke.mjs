@@ -22,8 +22,10 @@ let nextId = 1;
 const rows = [];
 const moves = [];
 const returnsRows = [];
+const events = []; // who had each box (the database fills these in itself)
+const removedRows = [];
 const employees = [];
-const TABLES = { packages: rows, package_pieces: [], package_moves: moves, returns: returnsRows, employees, dock_receipts: [] };
+const TABLES = { packages: rows, package_pieces: [], package_moves: moves, returns: returnsRows, employees, dock_receipts: [], package_events: events };
 const BY_CODE = new Set(["packages", "returns"]);
 const STATION_TOKEN = "smoke-station-token";
 const files = new Map(); // "bucket/path" -> { body, type }
@@ -78,6 +80,12 @@ async function rest(route, req, url) {
     }
     return route.fulfill({ status, contentType: "application/json", body: JSON.stringify(data) });
   };
+  if (table === "removed_packages") return reply(removedRows.filter((x) => !rows.some((q) => q.code === x.row.code)).map((x) => ({ id: x.id, code: x.row.code, job_name: x.row.job_name, pieces: 1, removed_at: x.at })));
+  if (table === "put_back_package") {
+    const x = removedRows.find((q) => q.id === JSON.parse(req.postData()).p_id);
+    rows.push(x.row);
+    return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(x.row.code) });
+  }
   if (url.pathname.includes("/rpc/")) {
     alertCalls.push({ fn: table, args: JSON.parse(req.postData() ?? "{}") });
     return route.fulfill({ status: 204, body: "" });
@@ -119,13 +127,17 @@ async function rest(route, req, url) {
   if (method === "PATCH") {
     const body = JSON.parse(req.postData() ?? "{}");
     const hit = filterRows(url, list);
-    for (const r of hit) Object.assign(r, body, table === "package_moves" ? {} : { updated_at: now() });
+    for (const r of hit) {
+      if (table === "packages" && body.status && body.status !== r.status) events.push({ id: nextId++, package_code: r.code, piece: null, kind: body.status === "checked_out" ? "out" : "back", who: body.checked_out_to ?? body.returned_by ?? null, at: body.checked_out_at ?? now() });
+      Object.assign(r, body, table === "package_moves" ? {} : { updated_at: now() });
+    }
     return reply(hit);
   }
   if (method === "DELETE") {
     const hit = filterRows(url, list);
     for (const r of hit) {
       list.splice(list.indexOf(r), 1);
+      if (table === "packages") removedRows.push({ id: nextId++, row: r, at: now() });
       if (table === "packages") for (const m of moves.filter((x) => x.package_code === r.code)) moves.splice(moves.indexOf(m), 1);
     }
     return reply(hit);
@@ -150,6 +162,7 @@ async function storage(route, req, url) {
   }
   if ((m = /^object\/([^/]+)$/.exec(p)) && method === "DELETE") {
     const { prefixes = [] } = JSON.parse(req.postData() ?? "{}");
+    if (m[1] === "package-photos") throw new Error(`the app tried to delete photos: ${prefixes}`);
     for (const k of prefixes) files.delete(`${m[1]}/${k}`);
     return json(prefixes.map((name) => ({ name })));
   }
@@ -406,6 +419,13 @@ try {
     await shot("10-out-list");
     await page.getByRole("link", { name: /Maple St Remodel/ }).click();
     await page.getByRole("button", { name: "Return to floor" }).click();
+    // Filled in with who had it and where it was; change both.
+    if (!(await page.inputValue("#returned-by"))) throw new Error("return doesn't suggest who had it");
+    await page.locator("#return-to").getByRole("radio", { name: "Metal shop" }).click();
+    await page.fill("#returned-by", "Marco");
+    await page.getByRole("dialog").getByRole("button", { name: "Back on the floor" }).click();
+    await expect(page.getByLabel("History").getByText("brought by Marco"), "history says who brought it back");
+    await expect(page.getByLabel("History").getByText("checked out to"), "history keeps who had it");
     await expect(page.getByText("On the floor", { exact: true }), "returned");
   });
 
@@ -435,7 +455,7 @@ try {
     await page.getByRole("button", { name: "Use photo", exact: true }).click();
     await expect(page.getByText("Photo saved."), "retake saved");
     if (rows[0].photo_path === oldPhoto) throw new Error("photo path unchanged");
-    if (files.has(`package-photos/${oldPhoto}`)) throw new Error("old photo not cleaned up");
+    if (!(files.has(`package-photos/${oldPhoto}`))) throw new Error("the old photo should be kept: the website may not delete photos");
     if (!files.has(`package-photos/${rows[0].slip_photo_path}`)) throw new Error("retaking the box photo deleted the slip photo");
     const oldSlip = rows[0].slip_photo_path;
     await page.getByRole("button", { name: "Open packing slip photo" }).click();
@@ -446,7 +466,7 @@ try {
     await page.getByRole("button", { name: "Take photo", exact: true }).click();
     await page.getByRole("button", { name: "Use photo", exact: true }).click();
     await expect(page.getByText("Slip photo saved."), "slip replaced");
-    if (rows[0].slip_photo_path === oldSlip || files.has(`package-photos/${oldSlip}`)) throw new Error("slip photo not replaced cleanly");
+    if (rows[0].slip_photo_path === oldSlip || !files.has(`package-photos/${oldSlip}`)) throw new Error("slip photo not replaced cleanly");
     if (!files.has(`package-photos/${rows[0].photo_path}`)) throw new Error("replacing the slip deleted the box photo");
   });
 
@@ -554,7 +574,7 @@ try {
     await shot("15-move-sheet");
     await save.click();
     await expect(page.getByText("Marked at Conex 2."), "moved toast");
-    const hist = page.getByRole("region", { name: "Location history" });
+    const hist = page.getByRole("region", { name: "History" });
     await expect(hist.getByText("Trailer 7"), "history from");
     await expect(hist.getByText(/Luis/), "history by");
     const m = moves.filter((x) => x.package_code === locCode);
@@ -1048,7 +1068,7 @@ try {
     await d.saveAs(backup);
     const zip = await JSZip.loadAsync(await import("node:fs").then((fs) => fs.readFileSync(backup)));
     const names = Object.keys(zip.files);
-    for (const n of ["packages.json", "packages.csv", `stickers/${mintedCode}.png`, `photos/${mintedCode}.jpg`, `slip-photos/${mintedCode}.jpg`, "stickers/AB-778899.png", "moves.json", "returns.json", "returns.csv"]) {
+    for (const n of ["packages.json", "packages.csv", `stickers/${mintedCode}.png`, `photos/${mintedCode}.jpg`, `slip-photos/${mintedCode}.jpg`, "stickers/AB-778899.png", "moves.json", "returns.json", "returns.csv", "history.json", "exceptions.json", "badges.json"]) {
       if (!names.includes(n)) throw new Error(`backup missing ${n}: ${names.join(", ")}`);
     }
     const pj = JSON.parse(await zip.file("packages.json").async("string"));
@@ -1057,17 +1077,29 @@ try {
     if (!rj.returns.some((x) => x.code === retCode && x.status === "closed")) throw new Error("returns.json missing the return");
     const mj = JSON.parse(await zip.file("moves.json").async("string"));
     if (mj.moves.filter((x) => x.code === locCode).length !== 2) throw new Error("moves.json missing location history");
+    const hj = JSON.parse(await zip.file("history.json").async("string"));
+    if (!hj.history.some((x) => x.kind === "back" && x.who === "Marco")) throw new Error("history.json missing who brought a box back");
+    const bj = JSON.parse(await zip.file("badges.json").async("string"));
+    if (bj.badges.length !== employees.length || !bj.badges.some((x) => x.name === "Dana R.")) throw new Error("badges.json incomplete");
+    if (names.includes("MISSING.txt")) throw new Error("backup says photos are missing");
     await shot("12-more");
   });
 
-  await step("Remove deletes the row and its files", async () => {
+  await step("Remove takes a box off the list; an admin can put it back", async () => {
     await page.goto(`http://localhost:${PORT}/p/${mintedCode}`);
     await page.getByRole("button", { name: "Remove" }).click();
-    await page.getByRole("button", { name: "Remove for good" }).click();
+    await page.getByRole("button", { name: "Remove", exact: true }).last().click();
     await page.waitForURL(`http://localhost:${PORT}/`);
     if (rows.find((r) => r.code === mintedCode)) throw new Error("row still there");
-    const left = [...files.keys()].filter((k) => k.includes(mintedCode));
-    if (left.length) throw new Error(`files left: ${left}`);
+    if (![...files.keys()].some((k) => k.startsWith("package-photos/") && k.includes(mintedCode))) throw new Error("photos should stay, so it can be put back");
+    // Removed by mistake: an admin puts it back.
+    await page.getByRole("link", { name: "Backup and restore" }).click();
+    await page.getByRole("button", { name: "Show removed boxes" }).click();
+    await shot("12b-removed");
+    await page.getByRole("button", { name: new RegExp(`Put back .*${mintedCode}`) }).click();
+    await expect(page.getByText("Nothing removed."), "put back");
+    if (!rows.find((r) => r.code === mintedCode)) throw new Error("box did not come back");
+    rows.splice(rows.findIndex((r) => r.code === mintedCode), 1); // gone again, for the restore below
   });
 
   await step("Restore brings it back with photo and thumbnail", async () => {
@@ -1076,10 +1108,15 @@ try {
     await page.getByRole("button", { name: "Choose backup zip" }).click();
     // Lose the returns and the history first, so restore has to bring them back.
     returnsRows.length = 0;
+    events.length = 0;
+    const badgesWere = employees.length;
+    employees.length = 0;
     moves.length = 0;
     await (await chooser).setFiles(backup);
     await page.getByRole("button", { name: "Restore", exact: true }).click();
     await expect(page.getByText(/Restored \d+ packages/), "restored toast");
+    if (!events.some((x) => x.kind === "back" && x.who === "Marco")) throw new Error("who had each box was not restored");
+    if (employees.length !== badgesWere) throw new Error("badges not restored");
     const back = returnsRows.find((x) => x.code === retCode);
     if (!back || back.status !== "closed" || back.type !== "vendor") throw new Error("return not restored");
     const hist = moves.filter((x) => x.package_code === locCode);

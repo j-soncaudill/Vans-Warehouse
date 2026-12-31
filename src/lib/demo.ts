@@ -15,7 +15,10 @@ const employees: Row[] = [];
 const dockReceipts: Row[] = [];
 /** One per box of a delivery of several (migrations/010_pieces.sql). */
 const pieces: Row[] = [];
-const TABLES: Record<string, Row[]> = { packages: rows, package_pieces: pieces, package_moves: moves, returns, employees, dock_receipts: dockReceipts };
+/** Who had each box; what was removed (migrations/012_history.sql). */
+const events: Row[] = [];
+let removed: Array<{ id: number; row: Row; at: string; kids: Array<[Row[], Row[]]> }> = [];
+const TABLES: Record<string, Row[]> = { package_events: events, packages: rows, package_pieces: pieces, package_moves: moves, returns, employees, dock_receipts: dockReceipts };
 /** Tables whose rows are unique by code. */
 const BY_CODE = new Set(["packages", "returns"]);
 const files = new Map<string, Blob>();
@@ -86,6 +89,7 @@ function makeRow(item: Record<string, unknown>): Row {
 function makeOther(table: string, item: Record<string, unknown>): Row {
   const now = new Date().toISOString();
   if (table === "package_moves") return { id: nextId++, from_location: null, moved_by: null, moved_at: now, ...item } as unknown as Row;
+  if (table === "package_events") return { id: nextId++, piece: null, who: null, at: now, ...item } as unknown as Row;
   if (table === "employees") return { id: nextId++, role: "crew", created_at: now, ...item } as unknown as Row;
   if (table === "dock_receipts")
     return { id: nextId++, note: null, reason: null, slip_photo_path: null, slip_thumb_path: null, status: "waiting", package_code: null, closed_at: null, created_at: now, ...item } as unknown as Row;
@@ -127,6 +131,13 @@ function fromPieces(code: unknown) {
   Object.assign(row, here.length ? { status: "on_floor" } : { status: "checked_out", checked_out_to: last.checked_out_to, checked_out_at: last.checked_out_at });
 }
 
+/** A box or piece went out or came back. */
+function logCustody(before: Row, now: Row, code: unknown, piece: unknown) {
+  if (before.status === now.status) return;
+  const out = now.status === "checked_out";
+  events.push(makeOther("package_events", { package_code: code, piece, kind: out ? "out" : "back", who: (out ? now.checked_out_to : now.returned_by) ?? null, ...(out ? { at: now.checked_out_at } : {}) }));
+}
+
 async function rest(url: URL, init: RequestInit | undefined, headers: Headers): Promise<Response> {
   const table = url.pathname.split("/").pop();
   const single = (headers.get("accept") ?? "").includes("vnd.pgrst.object");
@@ -136,6 +147,21 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
     return data.length === 1 ? json(data[0], status) : json({ code: "PGRST116", message: "no rows" }, 406);
   };
   if (table === "settings") return reply([]);
+  if (table === "removed_packages")
+    return json(
+      removed
+        .filter((x) => !rows.some((r) => r.code === x.row.code))
+        .map((x) => ({ id: x.id, code: x.row.code, job_name: x.row.job_name, pieces: x.row.piece_count ?? 1, removed_at: x.at }))
+        .reverse(),
+    );
+  if (table === "put_back_package") {
+    const x = removed.find((r) => r.id === JSON.parse(String(init?.body)).p_id);
+    if (!x || rows.some((r) => r.code === x.row.code)) return json({ code: "P0001", message: "That one can't be put back." }, 400);
+    rows.push(x.row);
+    for (const [list, mine] of x.kids) list.push(...mine);
+    removed = removed.filter((r) => r !== x);
+    return json(x.row.code);
+  }
   const name = table ?? "packages";
   const list = TABLES[name];
   if (!list) return json({ code: "PGRST205", message: `Could not find the table '${name}'` }, 404);
@@ -146,6 +172,8 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
   if (method === "POST") {
     const made: Row[] = [];
     for (const item of Array.isArray(body) ? body : [body]) {
+      const at = Date.parse(item.at);
+      if (name === "package_events" && events.some((e) => e.package_code === item.package_code && e.piece === (item.piece ?? null) && e.kind === item.kind && Date.parse(String(e.at)) === at)) continue;
       const existing = BY_CODE.has(name) ? list.find((r) => r.code === item.code) : undefined;
       if (existing && !url.searchParams.get("on_conflict")) return json({ code: "23505", message: "duplicate key" }, 409);
       if (existing) {
@@ -164,13 +192,21 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
     const hit = filtered(url, list);
     for (const r of hit) {
       const before = { ...r };
+      const had = pieces.filter((x) => x.package_code === r.code).map((x) => [x, { ...x }] as const);
       Object.assign(r, body, name === "package_moves" ? {} : { updated_at: now });
       const refused = name === "packages" ? toPieces(r, before) : null;
       if (refused) {
         Object.assign(r, before);
         return json({ code: "P0001", message: refused }, 400);
       }
-      if (name === "package_pieces") fromPieces(r.package_code);
+      if (name === "package_pieces") {
+        logCustody(before, r, r.package_code, r.n);
+        fromPieces(r.package_code);
+      }
+      if (name === "packages") {
+        if (Number(r.piece_count ?? 1) < 2) logCustody(before, r, r.code, null);
+        else for (const [x, was] of had) logCustody(was, { ...x, returned_by: r.returned_by }, r.code, x.n);
+      }
     }
     return reply(hit);
   }
@@ -179,8 +215,11 @@ async function rest(url: URL, init: RequestInit | undefined, headers: Headers): 
     for (const r of hit) {
       list.splice(list.indexOf(r), 1);
       // The real schema cascades a package's moves when it is removed.
-      if (name === "packages") for (const x of pieces.filter((y) => y.package_code === r.code)) pieces.splice(pieces.indexOf(x), 1);
-      if (name === "packages") for (const m of moves.filter((x) => x.package_code === r.code)) moves.splice(moves.indexOf(m), 1);
+      if (name === "packages") {
+        const kids = [pieces, moves, events].map((l) => [l, l.filter((x) => x.package_code === r.code)] as [Row[], Row[]]);
+        for (const [l, mine] of kids) for (const x of mine) l.splice(l.indexOf(x), 1);
+        removed.push({ id: nextId++, row: r, at: now, kids });
+      }
     }
     return reply(hit);
   }
@@ -348,8 +387,14 @@ export async function seedDemo() {
       toPieces(row, null);
       const two = pieces.find((x) => x.package_code === row.code && x.n === 2);
       if (two) Object.assign(two, { status: "checked_out", checked_out_to: "Luis", checked_out_at: at(4) });
+      events.push(makeOther("package_events", { package_code: row.code, piece: 2, kind: "out", who: "Luis", at: at(4) }));
     }
   }
+  events.push(
+    makeOther("package_events", { package_code: "VW-EX3H8T", kind: "out", who: "Marco", at: at(50) }),
+    makeOther("package_events", { package_code: "VW-EX3H8T", kind: "back", who: "Marco", at: at(28) }),
+    makeOther("package_events", { package_code: "VW-EX3H8T", kind: "out", who: "Truck 3", at: at(5) }),
+  );
   employees.push(
     makeOther("employees", { name: "Dana", badge: "DEMODANA2026", role: "crew" }),
     makeOther("employees", { name: "Rick Alvarez", badge: "DEMORICK2026", role: "admin" }),

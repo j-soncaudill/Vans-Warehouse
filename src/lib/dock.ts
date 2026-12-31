@@ -1,5 +1,5 @@
 import { dataUrlToBlob, photoUrl, uploadPhoto, type CapturedPhoto } from "@/lib/photo";
-import { PHOTOS_BUCKET, sb } from "@/lib/supabase";
+import { allRows, sb } from "@/lib/supabase";
 
 /**
  * Dock receipts: a delivery logged while no admin was around to receive it.
@@ -92,14 +92,7 @@ export async function logDockReceipt(input: {
   const key = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
   const box = await uploadPhoto(`dock/${key}`, input.box);
   let slip: { photoPath: string; thumbPath: string } | null = null;
-  if (input.slip) {
-    try {
-      slip = await uploadPhoto(`dock/${key}/slip`, input.slip);
-    } catch (err) {
-      await removeFiles([box.photoPath, box.thumbPath]);
-      throw err;
-    }
-  }
+  if (input.slip) slip = await uploadPhoto(`dock/${key}/slip`, input.slip);
   const note = input.note.trim().slice(0, DOCK_NOTE_MAX) || null;
   const { data, error } = await sb()
     .from("dock_receipts")
@@ -114,19 +107,14 @@ export async function logDockReceipt(input: {
     })
     .select(COLS)
     .single();
-  if (error) {
-    await removeFiles([box.photoPath, box.thumbPath, ...(slip ? [slip.photoPath, slip.thumbPath] : [])]);
-    throw error;
-  }
+  if (error) throw error;
   return mapRow(data as Row);
 }
 
-async function removeFiles(paths: string[]) {
-  try {
-    await sb().storage.from(PHOTOS_BUCKET).remove(paths);
-  } catch {
-    /* leftover files are harmless */
-  }
+/** Every exception ever logged, oldest first (for the backup). */
+export async function listAllDock(): Promise<DockReceipt[]> {
+  const rows = await allRows<Row>((from, to) => sb().from("dock_receipts").select(COLS, { count: "exact" }).order("created_at").order("id").range(from, to));
+  return rows.map(mapRow);
 }
 
 /** Waiting receipts, oldest first: the one that has sat longest gets handled first. */

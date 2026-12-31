@@ -38,7 +38,7 @@ export const watchSignal = (fn: (ok: boolean) => void) => void (onSignal = fn);
 export async function timedFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const url = String(input instanceof Request ? input.url : input);
   const file = url.includes("/storage/v1/");
-  const wholeList = !/[?&](code|badge|id)=eq\.|[?&]limit=/.test(url) && (init.method ?? "GET") === "GET";
+  const wholeList = !/[?&](code|badge|id)=eq\.|[?&]limit=1\b/.test(url) && (init.method ?? "GET") === "GET";
   const ctl = new AbortController();
   const stop = () => ctl.abort();
   if (init.signal?.aborted) stop();
@@ -74,6 +74,27 @@ export function sb(): SupabaseClient {
     global: { fetch: IS_DEMO ? demoFetch : timedFetch },
   });
   return client;
+}
+
+const PAGE = 1000;
+type Page = PromiseLike<{ data: unknown; error: { message?: string; code?: string } | null; count: number | null }>;
+
+/**
+ * Every row of a list. Supabase answers with 1,000 at most and doesn't say it
+ * stopped, so ask page by page until the count it gives is reached.
+ * `page` needs a fixed order (end it with the id) and `count: "exact"`.
+ */
+export async function allRows<T extends { id: number }>(page: (from: number, to: number) => Page): Promise<T[]> {
+  const seen = new Map<number, T>();
+  for (let from = 0; ; ) {
+    const { data, error, count } = await page(from, from + PAGE - 1);
+    if (error) throw error;
+    const rows = (data ?? []) as T[];
+    const before = seen.size;
+    for (const r of rows) seen.set(r.id, r);
+    from += rows.length;
+    if (seen.size === before || (count === null ? rows.length < PAGE : from >= count)) return [...seen.values()];
+  }
 }
 
 type PgError = { message?: string; code?: string } | null | undefined;
@@ -115,8 +136,8 @@ export async function probeSchema(): Promise<SchemaState> {
     // Legacy boxes came after that (migrations/003), then slip photos and
     // admin alerts (migrations/004), "date unknown" (005), station badges (006)
     // dock receipts (008) the exception log's reason (009)
-    // piece labels (010) and item names (011).
-    const [loc, ret, legacy, slip, unknown, badges, dock, pieces, names] = await Promise.all([
+    // piece labels (010), item names (011) and who had each box (012).
+    const [loc, ret, legacy, slip, unknown, badges, dock, pieces, names, events] = await Promise.all([
       sb().from("packages").select("last_location").limit(1),
       sb().from("returns").select("id").limit(1),
       sb().from("packages").select("legacy").limit(1),
@@ -126,6 +147,7 @@ export async function probeSchema(): Promise<SchemaState> {
       sb().from("dock_receipts").select("id, reason").limit(1),
       sb().from("packages").select("piece_count").limit(1),
       sb().from("packages").select("piece_names").limit(1),
+      sb().from("package_events").select("id").limit(1),
     ]);
     missing = [];
     if (isColumnMissing(loc.error) || isTableMissing(ret.error)) missing.push("002");
@@ -138,8 +160,9 @@ export async function probeSchema(): Promise<SchemaState> {
     else if (isColumnMissing(dock.error)) missing.push("009");
     if (isColumnMissing(pieces.error)) missing.push("010");
     if (isColumnMissing(names.error)) missing.push("011");
+    if (isTableMissing(events.error)) missing.push("012");
     if (missing.length) return "upgrade";
-    if (loc.error || ret.error || legacy.error || slip.error || unknown.error || badges.error || dock.error || pieces.error || names.error) return "offline";
+    if (loc.error || ret.error || legacy.error || slip.error || unknown.error || badges.error || dock.error || pieces.error || names.error || events.error) return "offline";
     return "ready";
   } catch {
     return "offline";
